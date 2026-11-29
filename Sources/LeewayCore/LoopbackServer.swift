@@ -31,7 +31,12 @@ public final class LoopbackServer: @unchecked Sendable {
             isStarted = true
             return true
         }
-        if shouldStart { DispatchQueue.global().async { self.acceptConnections() } }
+        guard shouldStart else { return }
+        // A dedicated thread: on a dispatch worker the loop waits while busy work holds every slot,
+        // and the backlog then refuses connections the loop would have accepted or shed.
+        let acceptor = Thread { self.acceptConnections() }
+        acceptor.name = "leeway.loopback.accept"
+        acceptor.start()
     }
 
     /// Stops accepting new connections and releases the listening socket. Safe to repeat.
