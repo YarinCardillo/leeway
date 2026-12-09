@@ -167,7 +167,7 @@ public actor UsageService: UsageProvider {
                 // Stored first, so another process never sees the log readings that stand in for a failed
                 // Codex request without that failure; they are recorded without clearing it.
                 if snapshots.isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
-                try await record(snapshots, for: targets.first { $0.id == id }, clearsFailure: error == nil)
+                try await record(snapshots, for: targets.first { $0.id == id }, standsIn: error != nil)
             }
         }
         refreshTask = task
@@ -180,15 +180,15 @@ public actor UsageService: UsageProvider {
         let codex = targets.filter { $0.provider == .codex }
         let reader = SourceReadings(home: home, runner: runner, environment: environment, clock: clock)
         for (id, snapshots) in await reader.codexLogs(codex) {
-            try await record(snapshots, for: codex.first { $0.id == id }, clearsFailure: false)
+            try await record(snapshots, for: codex.first { $0.id == id }, standsIn: true)
         }
     }
 
-    private func record(_ snapshots: [Snapshot], for target: Target?, clearsFailure: Bool) async throws {
+    private func record(_ snapshots: [Snapshot], for target: Target?, standsIn: Bool) async throws {
         let anchor = Self.backfillAnchor(snapshots)
         let backfill = try await backfillPoints(target, anchor: anchor)
         for snapshot in snapshots {
-            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], clearsFailure: clearsFailure)
+            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], standsIn: standsIn)
         }
     }
 
@@ -227,8 +227,10 @@ public actor UsageService: UsageProvider {
         let forecast = Forecaster.forecast(history, resetsAt: week.resetsAt, now: now)
         let configuration = policy.accounts.first { $0.id == target.id }
         let old = target.provider != .grok && snapshot.map { now.timeIntervalSince($0.at) > Double(policy.pollMinutes * 60) } == true
-        let failed = try store.hasFailure(target.id, after: snapshot?.at)
-        let error = try sourceErrors[target.id] ?? store.failureReason(target.id, after: snapshot?.at)
+        // A failed Codex request stays reported until one succeeds, however recent the log readings shown instead.
+        let failuresAfter = target.provider == .codex ? nil : snapshot?.at
+        let failed = try store.hasFailure(target.id, after: failuresAfter)
+        let error = try sourceErrors[target.id] ?? store.failureReason(target.id, after: failuresAfter)
         let aliases = policy.accounts.filter {
             $0.provider == target.provider && $0.configDir.path != target.configDir.path
                 && $0.configDir.resolvingSymlinksInPath() == target.configDir.resolvingSymlinksInPath()

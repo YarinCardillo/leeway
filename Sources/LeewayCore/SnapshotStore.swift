@@ -45,24 +45,15 @@ public final class SnapshotStore: @unchecked Sendable {
 
     /// Saves source windows once; missing previously observed active windows retain a failure.
     /// `estimated` points are saved in the same transaction, marked as estimates; they never count as readings.
-    /// A complete reading clears the account's failure unless `clearsFailure` is false, as for log readings
-    /// that stand in for a failed request.
-    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = [], clearsFailure: Bool = true) throws {
+    /// A complete reading clears the account's failure. A reading that `standsIn` for a request, as Codex log
+    /// readings do, neither clears nor adds one: only the request decides whether the account failed.
+    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = [], standsIn: Bool = false) throws {
         try lock.withLock {
             try execute("BEGIN IMMEDIATE")
             do {
                 try insertReading(snapshot)
                 for point in estimated { try insertEstimated(point, account: snapshot.account, weekReset: snapshot.sevenDay.resetsAt) }
-                let retainedFive = try latestWindow(snapshot.account, weekly: false)
-                let missingActiveFive = snapshot.fiveHour.pct == nil
-                    && (retainedFive?.0.resetsAt ?? .distantPast) > snapshot.at
-                if snapshot.sevenDay.pct != nil, !missingActiveFive {
-                    if clearsFailure { try clearFailure(snapshot.account) }
-                } else {
-                    // Stamped just after the reading: a failure only counts against readings it follows.
-                    try markFailed(snapshot.account, at: snapshot.at.addingTimeInterval(Self.incompleteFailureDelay),
-                        reason: .invalidOutput)
-                }
+                if !standsIn { try updateFailure(after: snapshot) }
                 try execute("COMMIT")
             } catch {
                 sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
@@ -269,6 +260,15 @@ public final class SnapshotStore: @unchecked Sendable {
         sqlite3_bind_double(statement, 3, point.pct)
         bind(weekReset?.timeIntervalSince1970, to: statement, at: 4)
         try finish(statement)
+    }
+
+    /// A complete reading clears the account's failure; one missing a window that is still active adds one.
+    private func updateFailure(after snapshot: Snapshot) throws {
+        let retainedFive = try latestWindow(snapshot.account, weekly: false)
+        let missingActiveFive = snapshot.fiveHour.pct == nil && (retainedFive?.0.resetsAt ?? .distantPast) > snapshot.at
+        if snapshot.sevenDay.pct != nil, !missingActiveFive { return try clearFailure(snapshot.account) }
+        // Stamped just after the reading: a failure only counts against readings it follows.
+        try markFailed(snapshot.account, at: snapshot.at.addingTimeInterval(Self.incompleteFailureDelay), reason: .invalidOutput)
     }
 
     private func clearFailure(_ account: String) throws {

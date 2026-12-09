@@ -127,3 +127,12 @@ private func serverRequest(closesInputWhen: (@Sendable (String) -> Bool)?) -> Pr
     #expect(output.exitCode != 124)
     #expect(Date().timeIntervalSince(start) < 3)
 }
+
+@Test func systemRunner_HelperKeepsOutputOpenAfterTheAnswer_ReturnsTheAnswer() throws {
+    let output = try SystemProcessRunner().run(ProcessRequest(executable: "/bin/sh",
+        arguments: ["-c", "read request\nprintf 'answer:%s\\n' \"$request\"\nsleep 30 &\nexit 0\n"],
+        environment: ["PATH": "/usr/bin:/bin"], workingDirectory: FileManager.default.temporaryDirectory, input: "hello\n",
+        closesInputWhen: { $0.contains("answer:") }, exitGrace: 0.3, timeout: 10))
+    #expect(output.stdout == "answer:hello\n")
+    #expect(output.exitCode != 124)
+}

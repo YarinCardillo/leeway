@@ -153,3 +153,19 @@ private func tokenLine(_ at: Date) -> String {
     #expect(account.error == .cliMissing)
     #expect(account.stale)
 }
+
+@Test func codexStatus_NewerLogAfterAFailedRequest_StillReportsTheFailure() async throws {
+    let home = try codexHome(logAge: 8 * hour, week: 9)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = try SnapshotStore(path: ":memory:")
+    let failedAt = now.addingTimeInterval(-600)
+    _ = try await UsageService(home: home, policy: Policy(), store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")),
+        environment: [:], clock: { failedAt }).status(refresh: true)
+    // Codex then works on this Mac and writes a newer, complete record.
+    try codexLine(at: now.addingTimeInterval(-60), week: 30)
+        .write(to: home.appendingPathComponent(".codex/sessions/rollout-two.jsonl"), atomically: true, encoding: .utf8)
+    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(account.sevenDay.pct == 30)
+    #expect(account.error == .cliMissing)
+    #expect(account.stale)
+}

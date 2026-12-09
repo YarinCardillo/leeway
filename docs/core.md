@@ -117,8 +117,9 @@ SQLite history lives at
 `~/Library/Application Support/leeway/history.sqlite`. Writes are atomic and
 idempotent per source account and timestamp. A source failure retains the
 last successful observation and persists stale state. The next successful
-reading clears it, except the Codex log records that stand in for a failed
-Codex request. Missing or expired windows are null. Claude and Codex readings
+reading clears it. The Codex log records never clear or add a failure: a failed
+Codex request stays reported, however recent those records are, until a request
+succeeds. Missing or expired windows are null. Claude and Codex readings
 older than the polling interval are stale; Grok Bot cache readings retain their
 source time and are not stale merely because no new request has been made.
 

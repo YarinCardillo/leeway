@@ -39,9 +39,11 @@ public struct SystemProcessRunner: ProcessRunner {
         DispatchQueue.global().async { state.reap(pid); finished.signal() }
         let timedOut = wait(pid, request: request, answeredAt: { input?.answeredAt }, finished: finished)
         guard drained.wait(timeout: .now() + 1) == .success else {
+            // A descendant still holds the output open; an answer already read is kept.
             kill(-pid, SIGKILL)
             _ = drained.wait(timeout: .now() + 1)
-            return ProcessOutput(exitCode: 124, stdout: "")
+            let isAnswered = input?.answeredAt != nil && !request.isCancelled()
+            return isAnswered ? ProcessOutput(exitCode: state.code, stdout: output.string) : ProcessOutput(exitCode: 124, stdout: "")
         }
         try checkCancellation(request)
         return ProcessOutput(exitCode: timedOut ? 124 : state.code, stdout: timedOut ? "" : output.string)
