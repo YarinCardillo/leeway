@@ -212,3 +212,15 @@ private func tokenLine(_ at: Date) -> String {
     _ = try await codexService(home, store: store, runner: runner).status(refresh: true)
     #expect(try store.windowHistory("codex-default", resetsAt: reset).allSatisfy { !$0.estimated })
 }
+
+@Test func codexStatus_InvalidOutputFromAnEarlierLogRead_DoesNotOutliveANewerReading() async throws {
+    let home = try codexHome(logAge: 60, week: 30)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = try SnapshotStore(path: ":memory:")
+    // Earlier builds recorded this when the logs held no reading yet.
+    try store.markFailed("codex-default", at: now.addingTimeInterval(-2 * hour), reason: .invalidOutput)
+    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(account.sevenDay.pct == 30)
+    #expect(account.error == nil)
+    #expect(!account.stale)
+}

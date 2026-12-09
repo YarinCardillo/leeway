@@ -229,8 +229,11 @@ public actor UsageService: UsageProvider {
         let forecast = Forecaster.forecast(history, resetsAt: week.resetsAt, now: now)
         let configuration = policy.accounts.first { $0.id == target.id }
         let old = target.provider != .grok && snapshot.map { now.timeIntervalSince($0.at) > Double(policy.pollMinutes * 60) } == true
-        // A failed Codex request stays reported until one succeeds, however recent the log readings shown instead.
-        let failuresAfter = target.provider == .codex ? nil : snapshot?.at
+        // A Codex request that could not run or answer stays reported until one succeeds, however recent the log
+        // readings shown instead. An invalid reading counts only against readings it follows, as for the others.
+        let storedReason = try store.failureReason(target.id)
+        let isRequestFailure = target.provider == .codex && storedReason.map { $0 != .invalidOutput } == true
+        let failuresAfter = isRequestFailure ? nil : snapshot?.at
         let failed = try store.hasFailure(target.id, after: failuresAfter)
         let error = try sourceErrors[target.id] ?? store.failureReason(target.id, after: failuresAfter)
         let aliases = policy.accounts.filter {

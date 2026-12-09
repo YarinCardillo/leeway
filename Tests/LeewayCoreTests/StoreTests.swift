@@ -224,17 +224,19 @@ private func openLegacyStoreFile(_ path: String, version: Int) throws {
     #expect(try store.windowHistory("new", resetsAt: reset).count == 3)
 }
 
-@Test func store_MigrationToThree_DropsFailuresEarlierBuildsRecordedForLogReads() throws {
-    let directory = try temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let path = directory.appendingPathComponent("history.sqlite").path
-    try openLegacyStoreFile(path, version: 2)
-    var legacy: OpaquePointer?
-    try #require(sqlite3_open(path, &legacy) == SQLITE_OK)
-    try #require(sqlite3_exec(legacy, "INSERT INTO failures VALUES ('codex-default', \(now.timeIntervalSince1970), 'invalid_output')", nil, nil, nil) == SQLITE_OK)
-    sqlite3_close(legacy)
-    let store = try SnapshotStore(path: path)
-    #expect(try !store.hasFailure("codex-default"))
+@Test func store_OlderLogValueAfterALiveReading_NeverLowersTheWindow() throws {
+    // A Codex log record can repeat limits its session cached before the live reading.
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-hour),
+        sevenDay: UsageWindow(pct: 96, resetsAt: reset), source: .codexAppServer))
+    try store.record(Snapshot(account: "codex-default", at: now, sevenDay: UsageWindow(pct: 20, resetsAt: reset), source: .codexLog),
+        standsIn: true)
+    let shown = try #require(try store.latest("codex-default"))
+    #expect(shown.sevenDay.pct == 96)
+    #expect(shown.source == .codexAppServer)
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(60), sevenDay: UsageWindow(pct: 97, resetsAt: reset),
+        source: .codexLog), standsIn: true)
+    #expect(try store.latest("codex-default")?.sevenDay.pct == 97)
 }
 
 @Test func store_LatestActiveAtNow_LeavesOutAWindowThatHasSinceExpired() throws {

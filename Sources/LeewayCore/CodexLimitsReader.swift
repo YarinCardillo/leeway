@@ -53,8 +53,9 @@ public struct CodexLimitsReader: Sendable {
             let message = error["message"] as? String ?? ""
             throw message.contains("authentication") ? AccountReadError.notSignedIn : AccountReadError.probeFailed
         }
-        guard let result = answer["result"] as? [String: Any],
-              let limits = result["rateLimits"] as? [String: Any] else { throw AccountReadError.invalidOutput }
+        guard let result = answer["result"] as? [String: Any], let limits = result["rateLimits"] as? [String: Any],
+              // Codex falls back to a model-specific bucket when the account's own `codex` one is missing.
+              (limits["limitId"] as? String ?? "codex") == "codex" else { throw AccountReadError.invalidOutput }
         var windows: [Double: UsageWindow] = [:]
         for key in ["primary", "secondary"] {
             guard let raw = limits[key] as? [String: Any], let minutes = quotaNumber(raw["windowDurationMins"]),

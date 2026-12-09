@@ -118,17 +118,17 @@ SQLite history lives at
 `~/Library/Application Support/leeway/history.sqlite`. Writes are atomic and
 idempotent per source account and timestamp. A source failure retains the
 last successful observation and persists stale state. The next successful
-reading clears it. The Codex log records never clear or add a failure: a failed
-Codex request stays reported, however recent those records are, until a request
-succeeds. Missing or expired windows are null. Claude and Codex readings
+reading clears it. The Codex log records never clear or add a failure: a Codex
+request that could not run or answer (CLI missing, not signed in, timeout, probe
+failure) stays reported, however recent those records are, until a request
+succeeds. For the same window a log record never lowers what the app server
+reported, since it can repeat limits its session cached earlier. Missing or expired windows are null. Claude and Codex readings
 older than the polling interval are stale; Grok Bot cache readings retain their
 source time and are not stale merely because no new request has been made.
 
 The database carries its layout in SQLite's `user_version` (`SnapshotStore.schemaVersion`,
 3 today: 1 added failure reasons and refresh requests, 2 added the `estimated` column on snapshots,
-3 added the `source` column, how each reading was taken, null for readings stored before it,
-and dropped the failures a version 1 or 2 file held, since those builds also recorded failed Codex
-log reads, which no longer count as failures). Opening migrates an older file in place and stamps it. A file stamped higher than
+3 added the `source` column, how each reading was taken, null for readings stored before it). Opening migrates an older file in place and stamps it. A file stamped higher than
 the build knows is refused with `CoreError.storeNewerThanBinary` before any change, so an
 older helper cannot corrupt data a newer one wrote. Raise the number with every migration.
 

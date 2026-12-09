@@ -85,3 +85,9 @@ func codexLimits_NoUsableAnswer_ThrowsItsSafeReason(_ output: ProcessOutput, _ r
     let (reader, _) = limitsReader(output)
     #expect(throws: reason) { try reader.read(codexTarget) }
 }
+
+@Test func codexLimits_ModelSpecificBucket_IsNotTheAccountQuota() {
+    let output = appServerOutput().replacingOccurrences(of: "\"limitId\":\"codex\"", with: "\"limitId\":\"codex_other_model\"")
+    let (reader, _) = limitsReader(ProcessOutput(exitCode: 0, stdout: output))
+    #expect(throws: AccountReadError.invalidOutput) { try reader.read(codexTarget) }
+}
