@@ -131,3 +131,25 @@ private func tokenLine(_ at: Date) -> String {
     #expect(!estimated.isEmpty)
     #expect(estimated.allSatisfy { $0.at < now.addingTimeInterval(-2 * hour) && $0.pct <= 9 })
 }
+
+@Test func codexStatus_NoPoller_ReadsTheLocalLogsWithoutLaunchingCodex() async throws {
+    let home = try codexHome(logAge: 60, week: 95)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let runner = FakeRunner()
+    let account = try #require(try await codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner)
+        .status().accounts.first)
+    #expect(account.sevenDay.pct == 95)
+    #expect(!account.stale)
+    #expect(runner.calls.isEmpty)
+}
+
+@Test func codexStatus_NoPollerAfterAFailedRequest_KeepsTheFailure() async throws {
+    let home = try codexHome(logAge: 60, week: 95)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = try SnapshotStore(path: ":memory:")
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")))
+        .status(refresh: true)
+    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(account.error == .cliMissing)
+    #expect(account.stale)
+}

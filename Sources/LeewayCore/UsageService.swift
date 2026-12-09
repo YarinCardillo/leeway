@@ -41,12 +41,13 @@ public actor UsageService: UsageProvider {
     }
 
     /// Builds cached status. Only explicit refresh may launch the Claude or Codex CLI, and only in the polling
-    /// process. A refresh in any other process leaves a request in the store for the poller.
+    /// process. A refresh in any other process leaves a request in the store for the poller. Without a poller
+    /// elsewhere, status reads the sources that need no CLI.
     public func status(refresh: Bool = false) async throws -> StatusDocument {
         reloadPolicy()
         let targets = try discoveredTargets()
         if refresh { try await refreshOrRequest(targets) }
-        else if refreshTask == nil, !isPollerElsewhere { try await refreshReadings(targets.filter { $0.provider == .grok }) }
+        else if refreshTask == nil, !isPollerElsewhere { try await readLocalSources(targets) }
         reloadPolicy()
         return try cachedStatus()
     }
@@ -166,15 +167,29 @@ public actor UsageService: UsageProvider {
                 // Stored first, so another process never sees the log readings that stand in for a failed
                 // Codex request without that failure; they are recorded without clearing it.
                 if snapshots.isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
-                let anchor = Self.backfillAnchor(snapshots)
-                let backfill = try await backfillPoints(targets.first { $0.id == id }, anchor: anchor)
-                for snapshot in snapshots {
-                    try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], clearsFailure: error == nil)
-                }
+                try await record(snapshots, for: targets.first { $0.id == id }, clearsFailure: error == nil)
             }
         }
         refreshTask = task
         try await waitForRefresh(task)
+    }
+
+    /// Reads what needs no CLI: Grok Bot's cache, and the Codex logs, which never change a Codex request's failure.
+    private func readLocalSources(_ targets: [Target]) async throws {
+        try await refreshReadings(targets.filter { $0.provider == .grok })
+        let codex = targets.filter { $0.provider == .codex }
+        let reader = SourceReadings(home: home, runner: runner, environment: environment, clock: clock)
+        for (id, snapshots) in await reader.codexLogs(codex) {
+            try await record(snapshots, for: codex.first { $0.id == id }, clearsFailure: false)
+        }
+    }
+
+    private func record(_ snapshots: [Snapshot], for target: Target?, clearsFailure: Bool) async throws {
+        let anchor = Self.backfillAnchor(snapshots)
+        let backfill = try await backfillPoints(target, anchor: anchor)
+        for snapshot in snapshots {
+            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], clearsFailure: clearsFailure)
+        }
     }
 
     /// Estimates the current week for an account that has never been read, from its own transcripts.

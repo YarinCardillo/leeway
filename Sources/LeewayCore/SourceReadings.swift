@@ -14,24 +14,32 @@ struct SourceReadings: Sendable {
         } onCancel: { cancellation.cancel() }
     }
 
+    /// The local Codex log readings of each target, without launching Codex.
+    func codexLogs(_ targets: [Target]) async -> [(String, [Snapshot])] {
+        await onWorker { targets.map { ($0.id, codexLogs($0)) } }
+    }
+
     private func read(_ targets: [Target], cancellation: ReadingCancellation) async -> [(String, [Snapshot], AccountReadError?)] {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                let readings = targets.map { target -> (String, [Snapshot], AccountReadError?) in
-                    guard !cancellation.isCancelled else { return (target.id, [], nil) }
-                    do {
-                        if target.provider == .grok {
-                            let snapshot = try GrokBotReader.read(home: target.configDir, account: target.id, now: clock())
-                            return (target.id, snapshot.map { [$0] } ?? [], snapshot == nil ? .invalidOutput : nil)
-                        }
-                        if target.provider == .codex { return try codexReadings(target, cancellation: cancellation) }
-                        let snapshot = try ClaudeReader(runner: runner, home: home, environment: environment, clock: clock,
-                            isCancelled: { cancellation.isCancelled }).read(target)
-                        return (target.id, [snapshot], nil)
-                    } catch { return (target.id, [], (error as? AccountReadError) ?? .invalidOutput) }
-                }
-                continuation.resume(returning: readings)
+        await onWorker {
+            targets.map { target -> (String, [Snapshot], AccountReadError?) in
+                guard !cancellation.isCancelled else { return (target.id, [], nil) }
+                do {
+                    if target.provider == .grok {
+                        let snapshot = try GrokBotReader.read(home: target.configDir, account: target.id, now: clock())
+                        return (target.id, snapshot.map { [$0] } ?? [], snapshot == nil ? .invalidOutput : nil)
+                    }
+                    if target.provider == .codex { return try codexReadings(target, cancellation: cancellation) }
+                    let snapshot = try ClaudeReader(runner: runner, home: home, environment: environment, clock: clock,
+                        isCancelled: { cancellation.isCancelled }).read(target)
+                    return (target.id, [snapshot], nil)
+                } catch { return (target.id, [], (error as? AccountReadError) ?? .invalidOutput) }
             }
+        }
+    }
+
+    private func onWorker<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: body()) }
         }
     }
 
@@ -49,11 +57,11 @@ struct SourceReadings: Sendable {
         }
     }
 
-    /// The logs only supplement the app server, so an unreadable rollout never stops its request.
+    /// The logs only supplement the app server, so an unreadable rollout never stops a reading.
     private func codexLogs(_ target: Target) -> [Snapshot] {
         do { return try CodexReader.history(home: target.configDir, account: target.id) }
         catch {
-            FileHandle.standardError.write(Data("Codex rollout logs unreadable; reading limits from the Codex CLI only\n".utf8))
+            FileHandle.standardError.write(Data("Codex rollout logs unreadable; skipping them\n".utf8))
             return []
         }
     }

@@ -9,7 +9,8 @@ public struct CodexLimitsReader: Sendable {
     private static let messages = [
         #"{"method":"initialize","id":0,"params":{"clientInfo":{"name":"leeway","title":"Leeway","version":"\#(LeewayVersion.current)"}}}"#,
         #"{"method":"initialized"}"#,
-        #"{"method":"account/rateLimits/read","id":1}"#,
+        // Leeway never shows reset credits, and asking for them can hold the answer up to five seconds.
+        #"{"method":"account/rateLimits/read","id":1,"params":{"excludeResetCreditDetails":true}}"#,
     ]
     private static let arguments = ["app-server", "--disable", "plugins"]
     /// Variables that would make Codex use another account than the folder's saved login: keys, an access token,

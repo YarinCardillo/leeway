@@ -56,6 +56,8 @@ private func limitsReader(_ output: ProcessOutput, environment: [String: String]
     #expect(request.environment == ["PATH": "/usr/bin", "CODEX_HOME": "/example/.codex"])
     let methods = (request.input ?? "").split(separator: "\n").compactMap { jsonObject(Data($0.utf8))?["method"] as? String }
     #expect(methods == ["initialize", "initialized", "account/rateLimits/read"])
+    let limitsRequest = (request.input ?? "").split(separator: "\n").compactMap { jsonObject(Data($0.utf8)) }.last
+    #expect((limitsRequest?["params"] as? [String: Any])?["excludeResetCreditDetails"] as? Bool == true)
     let closes = try #require(request.closesInputWhen)
     #expect(!closes("{\"id\":0,\"result\":{}}\n"))
     #expect(closes(appServerOutput()))

@@ -100,7 +100,8 @@ leeway serve
 ```
 
 `refresh` opts into official Claude and Codex requests. `status`, `headroom`, and
-`advise` never launch either CLI. A Codex reading asks `codex app-server`, run with
+`advise` never launch either CLI; without a polling process they still read the
+Codex logs below, which never clear a failed Codex request. A Codex reading asks `codex app-server`, run with
 the account folder as `CODEX_HOME` and plugins disabled (so a poll never syncs or
 upgrades them), for `account/rateLimits/read`, which covers the
 account wherever its sessions run and spends no quota. The limit records in at most

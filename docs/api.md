@@ -50,8 +50,9 @@ readings, as are percentages outside 0 to 100. Expired windows have null percent
 
 `source` names how Leeway reads the provider: `probe` (a minimal Claude request),
 `codex-app-server` (Codex's `account/rateLimits/read` through its CLI) or `grok-cache`.
-While `error` is set on a Codex account, its reading may come from the rate-limit records
-Codex writes locally instead. Earlier builds, which read Codex only from those records,
+A Codex reading may instead come from the rate-limit records Codex writes locally: while
+`error` is set, and when no Leeway process polls (then it is stale once older than the
+polling interval, like any reading). Earlier builds, which read Codex only from those records,
 reported `codex-log`; the value stays in the schema for clients that still meet it.
 
 `error` is a safe per-account reason for the latest refresh in this service:
