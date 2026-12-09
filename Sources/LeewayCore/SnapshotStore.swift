@@ -45,7 +45,9 @@ public final class SnapshotStore: @unchecked Sendable {
 
     /// Saves source windows once; missing previously observed active windows retain a failure.
     /// `estimated` points are saved in the same transaction, marked as estimates; they never count as readings.
-    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = []) throws {
+    /// A complete reading clears the account's failure unless `clearsFailure` is false, as for log readings
+    /// that stand in for a failed request.
+    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = [], clearsFailure: Bool = true) throws {
         try lock.withLock {
             try execute("BEGIN IMMEDIATE")
             do {
@@ -55,7 +57,7 @@ public final class SnapshotStore: @unchecked Sendable {
                 let missingActiveFive = snapshot.fiveHour.pct == nil
                     && (retainedFive?.0.resetsAt ?? .distantPast) > snapshot.at
                 if snapshot.sevenDay.pct != nil, !missingActiveFive {
-                    try clearFailure(snapshot.account, upTo: snapshot.at)
+                    if clearsFailure { try clearFailure(snapshot.account) }
                 } else {
                     // Stamped just after the reading: a failure only counts against readings it follows.
                     try markFailed(snapshot.account, at: snapshot.at.addingTimeInterval(Self.incompleteFailureDelay),
@@ -269,12 +271,10 @@ public final class SnapshotStore: @unchecked Sendable {
         try finish(statement)
     }
 
-    /// A reading clears only the failures it follows, as a failure counts only against readings it follows.
-    private func clearFailure(_ account: String, upTo: Date) throws {
-        let statement = try prepare("DELETE FROM failures WHERE account = ? AND at <= ?")
+    private func clearFailure(_ account: String) throws {
+        let statement = try prepare("DELETE FROM failures WHERE account = ?")
         defer { sqlite3_finalize(statement) }
         bind(account, to: statement, at: 1)
-        sqlite3_bind_double(statement, 2, upTo.timeIntervalSince1970)
         try finish(statement)
     }
 
