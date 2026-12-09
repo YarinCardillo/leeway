@@ -5,14 +5,20 @@ public struct ProcessRequest: Sendable {
     public let arguments: [String]
     public let environment: [String: String]
     public let workingDirectory: URL
+    /// Text written to standard input; it must fit in a pipe buffer (64 KiB). Without it standard input reads /dev/null.
+    public let input: String?
+    /// Keeps standard input open until the output read so far satisfies it, for servers that stop at end of input.
+    /// Without it standard input closes right after `input` is written.
+    public let closesInputWhen: (@Sendable (String) -> Bool)?
     public let timeout: TimeInterval
     public let isCancelled: @Sendable () -> Bool
 
     public init(executable: String, arguments: [String], environment: [String: String], workingDirectory: URL,
+                input: String? = nil, closesInputWhen: (@Sendable (String) -> Bool)? = nil,
                 timeout: TimeInterval = 90, isCancelled: @escaping @Sendable () -> Bool = { Task.isCancelled }) {
         self.executable = executable; self.arguments = arguments; self.environment = environment
-        self.workingDirectory = workingDirectory; self.timeout = timeout
-        self.isCancelled = isCancelled
+        self.workingDirectory = workingDirectory; self.input = input; self.closesInputWhen = closesInputWhen
+        self.timeout = timeout; self.isCancelled = isCancelled
     }
 }
 

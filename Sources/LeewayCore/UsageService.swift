@@ -40,13 +40,13 @@ public actor UsageService: UsageProvider {
         self.policyFile = policyFile; self.pollLock = pollLock
     }
 
-    /// Builds cached status. Only explicit refresh may launch a Claude probe, and only in the polling
+    /// Builds cached status. Only explicit refresh may launch the Claude or Codex CLI, and only in the polling
     /// process. A refresh in any other process leaves a request in the store for the poller.
     public func status(refresh: Bool = false) async throws -> StatusDocument {
         reloadPolicy()
         let targets = try discoveredTargets()
         if refresh { try await refreshOrRequest(targets) }
-        else if refreshTask == nil, !isPollerElsewhere { try await refreshReadings(targets.filter { $0.provider != .claude }) }
+        else if refreshTask == nil, !isPollerElsewhere { try await refreshReadings(targets.filter { $0.provider == .grok }) }
         reloadPolicy()
         return try cachedStatus()
     }
@@ -163,9 +163,11 @@ public actor UsageService: UsageProvider {
             try Task.checkCancellation()
             for (id, snapshots, error) in readings {
                 sourceErrors[id] = error
-                if snapshots.isEmpty { try store.markFailed(id, at: clock(), reason: error) }
                 let backfill = try await backfillPoints(targets.first { $0.id == id }, snapshots: snapshots)
                 for snapshot in snapshots { try store.record(snapshot, estimated: snapshot == snapshots.last ? backfill : []) }
+                // Marked after recording, because recording clears the account's failure: log readings that
+                // stood in for a failed Codex request must not hide that failure.
+                if snapshots.isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
             }
         }
         refreshTask = task
@@ -199,7 +201,7 @@ public actor UsageService: UsageProvider {
         let five = visible(snapshot?.fiveHour, now: now), week = visible(snapshot?.sevenDay, now: now)
         let forecast = Forecaster.forecast(history, resetsAt: week.resetsAt, now: now)
         let configuration = policy.accounts.first { $0.id == target.id }
-        let old = target.provider == .claude && snapshot.map { now.timeIntervalSince($0.at) > Double(policy.pollMinutes * 60) } == true
+        let old = target.provider != .grok && snapshot.map { now.timeIntervalSince($0.at) > Double(policy.pollMinutes * 60) } == true
         let failed = try store.hasFailure(target.id, after: snapshot?.at)
         let error = try sourceErrors[target.id] ?? store.failureReason(target.id, after: snapshot?.at)
         let aliases = policy.accounts.filter {
@@ -208,7 +210,7 @@ public actor UsageService: UsageProvider {
         }.map { $0.configDir.path }
         return AccountStatus(id: target.id, label: target.label, provider: target.provider, configDir: target.configDir.path,
             registered: target.registered, aliases: aliases, plan: snapshot?.plan, fiveHour: five, sevenDay: week, forecast: forecast,
-            source: snapshot.map { _ in target.provider == .claude ? "probe" : target.provider == .codex ? "codex-log" : "grok-cache" },
+            source: snapshot.map { _ in target.provider == .claude ? "probe" : target.provider == .codex ? "codex-app-server" : "grok-cache" },
             stale: snapshot == nil || old || failed || incomplete || error != nil, error: error, asOf: snapshot?.at,
             targetLow: configuration?.targetLow ?? 75, targetHigh: configuration?.targetHigh ?? 100)
     }

@@ -87,3 +87,23 @@ import Testing
     }
     #expect(kill(pid, 0) == -1)
 }
+
+/// Answers a little after its request, and stops at end of input without answering, as Codex's app server does.
+private let answeringServer = "read request\n(sleep 0.3; printf 'answer:%s\\n' \"$request\") &\ncat > /dev/null\nkill $! 2>/dev/null || true\n"
+
+private func serverRequest(closesInputWhen: (@Sendable (String) -> Bool)?) -> ProcessRequest {
+    ProcessRequest(executable: "/bin/sh", arguments: ["-c", answeringServer], environment: ["PATH": "/usr/bin:/bin"],
+        workingDirectory: FileManager.default.temporaryDirectory, input: "hello\n", closesInputWhen: closesInputWhen, timeout: 5)
+}
+
+@Test func systemRunner_InputHeldUntilTheAnswer_ServerAnswersBeforeEndOfInput() throws {
+    let output = try SystemProcessRunner().run(serverRequest { $0.contains("answer:") })
+    #expect(output.exitCode == 0)
+    #expect(output.stdout == "answer:hello\n")
+}
+
+@Test func systemRunner_InputWithoutHold_ClosesRightAfterWriting() throws {
+    let output = try SystemProcessRunner().run(serverRequest(closesInputWhen: nil))
+    #expect(output.exitCode == 0)
+    #expect(output.stdout == "")
+}

@@ -25,7 +25,7 @@ client skips an account whose provider it does not know. Status and refresh resp
 ## GET /v1/status
 
 Returns the cached status, including current-window history. This endpoint
-never runs a Claude probe. CLI `leeway status --json` returns this same shape.
+never runs the Claude or Codex CLI. CLI `leeway status --json` returns this same shape.
 `POST /v1/refresh` explicitly refreshes and returns the same shape; the app
 may instead call `UsageService.status(refresh: true)`. Polling defaults to
 15 minutes and supports 5, 10, 15, or 30 minutes.
@@ -50,7 +50,7 @@ readings, as are percentages outside 0 to 100. Expired windows have null percent
 
 `error` is a safe per-account reason for the latest refresh in this service:
 `cli_missing`, `timeout`, `not_signed_in`, `invalid_output`, `probe_failed` (the Claude probe
-exited with an error and printed no usage event) or `no_rate_limit_event` (the probe ended
+exited with an error and printed no usage event, or Codex's app server gave no rate limits answer) or `no_rate_limit_event` (the probe ended
 without printing a usage event); successful readings clear it. Cached readings and their timestamps survive a failure. Reasons never
 contain stdout, email addresses or authentication details. SQLite preserves readings,
 stale failure flags and the safe reason of the latest failure across restarts, so a
@@ -136,7 +136,7 @@ refresh).
         "five_hour": {"$ref": "#/$defs/window"},
         "seven_day": {"$ref": "#/$defs/window"},
         "forecast": {"$ref": "#/$defs/forecast"},
-        "source": {"enum": ["probe", "codex-log", "grok-cache", null]},
+        "source": {"enum": ["probe", "codex-app-server", "grok-cache", null]},
         "stale": {"type": "boolean"},
         "error": {"enum": ["cli_missing", "timeout", "not_signed_in", "invalid_output", "probe_failed", "no_rate_limit_event", null]},
         "as_of": {"$ref": "#/$defs/moment"},

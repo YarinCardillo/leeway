@@ -24,10 +24,7 @@ struct SourceReadings: Sendable {
                             let snapshot = try GrokBotReader.read(home: target.configDir, account: target.id, now: clock())
                             return (target.id, snapshot.map { [$0] } ?? [], snapshot == nil ? .invalidOutput : nil)
                         }
-                        if target.provider == .codex {
-                            let history = try CodexReader.history(home: target.configDir, account: target.id)
-                            return (target.id, history, history.isEmpty ? .invalidOutput : nil)
-                        }
+                        if target.provider == .codex { return try codexReadings(target, cancellation: cancellation) }
                         let snapshot = try ClaudeReader(runner: runner, home: home, environment: environment, clock: clock,
                             isCancelled: { cancellation.isCancelled }).read(target)
                         return (target.id, [snapshot], nil)
@@ -35,6 +32,20 @@ struct SourceReadings: Sendable {
                 }
                 continuation.resume(returning: readings)
             }
+        }
+    }
+
+    /// The app server answers for the account wherever its sessions run. The local logs add readings between
+    /// polls and stand in when the app server cannot answer; its failure is still reported, so an old log
+    /// reading never passes for a current one.
+    private func codexReadings(_ target: Target, cancellation: ReadingCancellation) throws -> (String, [Snapshot], AccountReadError?) {
+        let logs = try CodexReader.history(home: target.configDir, account: target.id)
+        do {
+            let current = try CodexLimitsReader(runner: runner, environment: environment, clock: clock,
+                isCancelled: { cancellation.isCancelled }).read(target)
+            return (target.id, logs + [current], nil)
+        } catch let error as AccountReadError {
+            return (target.id, logs, error)
         }
     }
 }

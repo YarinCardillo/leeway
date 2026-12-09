@@ -10,6 +10,7 @@ import time
 import urllib.request
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -107,12 +108,21 @@ def write_codex_reading(home, week=60):
     (sessions / "rollout-one.jsonl").write_text(json.dumps(older) + "\n" + json.dumps(record) + "\n")
 
 
+def wait_for_reading(port):
+    """Codex is read at the server's first poll, not on status requests."""
+    deadline = time.monotonic() + 5
+    while (account := get_status(port)["accounts"][0])["seven_day"]["pct"] is None:
+        assert time.monotonic() < deadline, account
+        time.sleep(0.01)
+
+
 def test_finding_4_running_server_reloads_valid_policy_and_retains_last_valid(real_cli, tmp_path):
     write_codex_reading(tmp_path)
     policy = tmp_path / "policy.toml"
     policy.write_text('poll_minutes = 15\n[[accounts]]\nid = "code"\nprovider = "codex"\n'
                       'config_dir = "~/.codex"\ntarget_low = 40\ntarget_high = 100\nover_target = "block"\n')
-    with running_server(real_cli, tmp_path, policy) as (port, _):
+    with running_server(real_cli, tmp_path, policy, {"PATH": "/usr/bin:/bin"}) as (port, _):
+        wait_for_reading(port)
         assert get_status(port)["accounts"][0]["target_high"] == 100
         assert get_advice(port)["verdict"] == "go"
         policy.write_text(policy.read_text().replace("target_high = 100", "target_high = 50"))
@@ -276,7 +286,7 @@ def test_advice_uses_status_forecast_not_next_round(real_cli, tmp_path, used, st
     (sessions / "rollout-forecast.jsonl").write_text("\n".join(rows))
     policy = tmp_path / "policy.toml"
     policy.write_text("")
-    with running_server(real_cli, tmp_path, policy) as (port, _):
+    with running_server(real_cli, tmp_path, policy, {"PATH": "/usr/bin:/bin"}) as (port, _):
         deadline = time.monotonic() + 3
         while True:
             account = get_status(port)["accounts"][0]
@@ -291,3 +301,56 @@ def test_advice_uses_status_forecast_not_next_round(real_cli, tmp_path, used, st
         assert advice["verdict"] == ("wait" if status == "over" else "go")
         if status == "over":
             assert f"forecast at {forecast}%" in advice["reason"]
+
+
+# Behaves like Codex's app server: answers the limits request a little later, and exits at end of input
+# without answering, so a client that closes its input early gets nothing.
+FAKE_CODEX = """#!{python}
+import json, os, sys, threading
+if sys.argv[1:] != ["app-server"] or os.environ.get("CODEX_HOME") != {home!r}:
+    sys.exit(2)
+def answer(request_id):
+    limits = {{"primary": {{"usedPercent": 74, "windowDurationMins": 10080, "resetsAt": {reset}}},
+              "secondary": None, "planType": "prolite"}}
+    print(json.dumps({{"id": request_id, "result": {{"rateLimits": limits}}}}), flush=True)
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("method") == "initialize":
+        print(json.dumps({{"id": message["id"], "result": {{}}}}), flush=True)
+    if message.get("method") == "account/rateLimits/read":
+        threading.Timer(0.2, answer, [message["id"]]).start()
+os._exit(0)
+"""
+
+
+def refresh_codex(real_cli, home, path):
+    policy = home / "policy.toml"
+    policy.write_text("")
+    result = subprocess.run([str(real_cli), "--home", str(home), "--policy", str(policy), "refresh", "--json"],
+                            env={**os.environ, "PATH": path}, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)["accounts"][0]
+
+
+def test_codex_refresh_reads_the_account_from_its_app_server(real_cli, tmp_path):
+    (tmp_path / ".codex").mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    reset = int(time.time()) + 3 * 86400
+    fake = tools / "codex"
+    fake.write_text(FAKE_CODEX.format(python=sys.executable, home=str(tmp_path / ".codex"), reset=reset))
+    fake.chmod(0o700)
+    account = refresh_codex(real_cli, tmp_path, f"{tools}:/usr/bin:/bin")
+    assert account["seven_day"]["pct"] == 74
+    assert account["source"] == "codex-app-server"
+    assert account["error"] is None
+    assert account["stale"] is False
+
+
+def test_codex_refresh_without_its_cli_keeps_the_log_reading_and_says_why(real_cli, tmp_path):
+    write_codex_reading(tmp_path, week=60)
+    account = refresh_codex(real_cli, tmp_path, "/usr/bin:/bin")
+    assert account["seven_day"]["pct"] == 60
+    assert account["error"] == "cli_missing"
+    assert account["stale"] is True

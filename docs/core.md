@@ -99,9 +99,12 @@ leeway advise --repo ~/projects/example --role builder --task-class integration 
 leeway serve
 ```
 
-`refresh` opts into official Claude requests. `status`, `headroom`, and
-`advise` never probe Claude. Codex limit records are read only, from at most
-six recent rollout tails of 512 KiB each. Grok Bot readings come from its
+`refresh` opts into official Claude and Codex requests. `status`, `headroom`, and
+`advise` never launch either CLI. A Codex reading asks `codex app-server`, run with
+the account folder as `CODEX_HOME`, for `account/rateLimits/read`, which covers the
+account wherever its sessions run and spends no quota. The limit records in at most
+six recent rollout tails of 512 KiB each are read too: they fill in between requests
+and stand in when the request fails, which is still reported. Grok Bot readings come from its
 cached weekly usage slice only, at most 64 KiB, and fill only the weekly window. `serve` refreshes immediately and
 at the configured interval, and exposes the [v1 JSON API](api.md).
 `--home` and `--policy` may appear before or after the command. An alternate
@@ -112,8 +115,8 @@ SQLite history lives at
 `~/Library/Application Support/leeway/history.sqlite`. Writes are atomic and
 idempotent per source account and timestamp. A source failure retains the
 last successful observation and persists stale state. The next successful
-reading clears it. Missing or expired windows are null. Claude readings
-older than the polling interval are stale; Codex log and Grok Bot cache readings retain their
+reading clears it. Missing or expired windows are null. Claude and Codex readings
+older than the polling interval are stale; Grok Bot cache readings retain their
 source time and are not stale merely because no new request has been made.
 
 The database carries its layout in SQLite's `user_version` (`SnapshotStore.schemaVersion`,

@@ -177,7 +177,7 @@ private func discovered(_ home: URL) throws -> [Target] {
     let service = UsageService(home: home, policy: Policy(), store: try SnapshotStore(path: ":memory:"),
         runner: runner, environment: [:], clock: { now })
     #expect(try await service.status(refresh: true).accounts.map(\.id) == ["codex-default"])
-    #expect(runner.calls.isEmpty)
+    #expect(runner.calls.map(\.executable) == ["codex"])
     _ = try command(home).run(["hide", "codex-default"])
     #expect(try await service.status(refresh: true).accounts.isEmpty)
 }

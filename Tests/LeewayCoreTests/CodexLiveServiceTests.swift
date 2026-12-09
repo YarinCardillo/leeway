@@ -1,0 +1,62 @@
+import Foundation
+import Testing
+@testable import LeewayCore
+
+/// A Codex home whose local logs hold one reading of the given age, as when its sessions run on another machine.
+private func codexHome(logAge: TimeInterval, week: Double) throws -> URL {
+    let home = try temporaryDirectory()
+    let sessions = home.appendingPathComponent(".codex/sessions")
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    try codexLine(at: now.addingTimeInterval(-logAge), week: week)
+        .write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
+    return home
+}
+
+private func codexService(_ home: URL, store: SnapshotStore, runner: any ProcessRunner) -> UsageService {
+    UsageService(home: home, policy: Policy(), store: store, runner: runner, environment: [:], clock: { now })
+}
+
+@Test func codexRefresh_SessionsRunElsewhere_ReadsTheAccountFromTheAppServer() async throws {
+    let home = try codexHome(logAge: 30 * hour, week: 2)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 74, five: 10)))
+    let service = codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner)
+    let account = try #require(try await service.status(refresh: true).accounts.first)
+    #expect(account.sevenDay.pct == 74)
+    #expect(account.asOf == now)
+    #expect(!account.stale)
+    #expect(account.error == nil)
+    #expect(account.source == "codex-app-server")
+    #expect(runner.calls.map(\.arguments) == [["app-server"]])
+}
+
+@Test func codexRefresh_AppServerUnavailable_KeepsTheLogReadingAndSaysWhy() async throws {
+    let home = try codexHome(logAge: 8 * hour, week: 9)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = try SnapshotStore(path: ":memory:")
+    let poller = codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")))
+    let account = try #require(try await poller.status(refresh: true).accounts.first)
+    #expect(account.sevenDay.pct == 9)
+    #expect(account.asOf == now.addingTimeInterval(-8 * hour))
+    #expect(account.stale)
+    #expect(account.error == .cliMissing)
+    // A process that did not poll shows the same reason, from the shared store.
+    let reader = codexService(home, store: store, runner: FakeRunner())
+    let cached = try #require(try await reader.status().accounts.first)
+    #expect(cached.stale)
+    #expect(cached.error == .cliMissing)
+}
+
+@Test func codexRefresh_AppServerRecovers_ClearsTheFailure() async throws {
+    let home = try codexHome(logAge: 8 * hour, week: 9)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = try SnapshotStore(path: ":memory:")
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 124, stdout: "")))
+        .status(refresh: true)
+    let recovered = codexService(home, store: store,
+        runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 40, five: 3))))
+    let account = try #require(try await recovered.status(refresh: true).accounts.first)
+    #expect(account.sevenDay.pct == 40)
+    #expect(!account.stale)
+    #expect(account.error == nil)
+}
