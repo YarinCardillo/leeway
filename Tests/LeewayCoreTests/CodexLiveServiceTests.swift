@@ -27,7 +27,7 @@ private func codexService(_ home: URL, store: SnapshotStore, runner: any Process
     #expect(!account.stale)
     #expect(account.error == nil)
     #expect(account.source == "codex-app-server")
-    #expect(runner.calls.map(\.arguments) == [["app-server"]])
+    #expect(runner.calls.map(\.arguments) == [["app-server", "--disable", "plugins"]])
 }
 
 @Test func codexRefresh_AppServerUnavailable_KeepsTheLogReadingAndSaysWhy() async throws {

@@ -101,7 +101,8 @@ leeway serve
 
 `refresh` opts into official Claude and Codex requests. `status`, `headroom`, and
 `advise` never launch either CLI. A Codex reading asks `codex app-server`, run with
-the account folder as `CODEX_HOME`, for `account/rateLimits/read`, which covers the
+the account folder as `CODEX_HOME` and plugins disabled (so a poll never syncs or
+upgrades them), for `account/rateLimits/read`, which covers the
 account wherever its sessions run and spends no quota. The limit records in at most
 six recent rollout tails of 512 KiB each are read too: they fill in between requests
 and stand in when the request fails, which is still reported. Grok Bot readings come from its

@@ -313,7 +313,7 @@ def test_advice_uses_status_forecast_not_next_round(real_cli, tmp_path, used, st
 # without answering, so a client that closes its input early gets nothing.
 FAKE_CODEX = """#!{python}
 import json, os, sys, threading
-if sys.argv[1:] != ["app-server"] or os.environ.get("CODEX_HOME") != {home!r}:
+if sys.argv[1:] != ["app-server", "--disable", "plugins"] or os.environ.get("CODEX_HOME") != {home!r}:
     sys.exit(2)
 def answer(request_id):
     limits = {{"primary": {{"usedPercent": 74, "windowDurationMins": 10080, "resetsAt": {reset}}},

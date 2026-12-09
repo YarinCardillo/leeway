@@ -11,6 +11,7 @@ public struct CodexLimitsReader: Sendable {
         #"{"method":"initialized"}"#,
         #"{"method":"account/rateLimits/read","id":1}"#,
     ]
+    private static let arguments = ["app-server", "--disable", "plugins"]
     /// Variables that would make Codex use another account than the folder's saved login: keys, an access token,
     /// and the workload identity settings Codex 0.172 reads before that login.
     private static let removedEnvironment: Set<String> = [
@@ -31,12 +32,13 @@ public struct CodexLimitsReader: Sendable {
         self.clock = clock; self.isCancelled = isCancelled
     }
 
-    /// Runs the app server with the account folder as `CODEX_HOME`. Process failures expose no output.
+    /// Runs the app server with the account folder as `CODEX_HOME` and without plugins, so a poll never syncs or
+    /// upgrades the profile's plugins. Process failures expose no output.
     /// - Throws: `AccountReadError` for every path that yields no usable reading, so callers can record the cause.
     public func read(_ target: Target) throws -> Snapshot {
         var env = environment.filter { !Self.removedEnvironment.contains($0.key) }
         env["CODEX_HOME"] = target.configDir.path
-        let output = try runner.run(ProcessRequest(executable: executable, arguments: ["app-server"], environment: env,
+        let output = try runner.run(ProcessRequest(executable: executable, arguments: Self.arguments, environment: env,
             workingDirectory: FileManager.default.temporaryDirectory, input: Self.messages.joined(separator: "\n") + "\n",
             closesInputWhen: { Self.answer(in: $0) != nil }, timeout: Self.timeout, isCancelled: isCancelled))
         if output.exitCode == 127 { throw AccountReadError.cliMissing }

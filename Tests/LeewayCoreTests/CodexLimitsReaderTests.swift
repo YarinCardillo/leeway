@@ -52,7 +52,7 @@ private func limitsReader(_ output: ProcessOutput, environment: [String: String]
     let request = try #require(runner.calls.first)
     #expect(runner.calls.count == 1)
     #expect(request.executable == "codex")
-    #expect(request.arguments == ["app-server"])
+    #expect(request.arguments == ["app-server", "--disable", "plugins"])
     #expect(request.environment == ["PATH": "/usr/bin", "CODEX_HOME": "/example/.codex"])
     let methods = (request.input ?? "").split(separator: "\n").compactMap { jsonObject(Data($0.utf8))?["method"] as? String }
     #expect(methods == ["initialize", "initialized", "account/rateLimits/read"])

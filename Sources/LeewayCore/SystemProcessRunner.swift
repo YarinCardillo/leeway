@@ -9,7 +9,8 @@ public struct SystemProcessRunner: ProcessRunner {
     public func shutdown() { groups.shutdown() }
 
     /// Runs an argument vector with closed or request-fed stdin, bounded output, and a private process group.
-    /// Launch failure and timeout use 127 and 124, with no process output on timeout.
+    /// Launch failure and timeout use 127 and 124, with no process output on timeout. A child stopped after its
+    /// answer (see `ProcessRequest.exitGrace`) reports its signal status and the output read.
     public func run(_ request: ProcessRequest) throws -> ProcessOutput {
         let pipe = Pipe(), input = request.input.map { ProcessInput(text: $0, closesWhen: request.closesInputWhen) }
         let pid: pid_t
@@ -36,7 +37,7 @@ public struct SystemProcessRunner: ProcessRunner {
         drained.enter()
         DispatchQueue.global().async { output.drain(pipe.fileHandleForReading, input: input); drained.leave() }
         DispatchQueue.global().async { state.reap(pid); finished.signal() }
-        let timedOut = wait(pid, request: request, finished: finished)
+        let timedOut = wait(pid, request: request, answeredAt: { input?.answeredAt }, finished: finished)
         guard drained.wait(timeout: .now() + 1) == .success else {
             kill(-pid, SIGKILL)
             _ = drained.wait(timeout: .now() + 1)
@@ -46,12 +47,15 @@ public struct SystemProcessRunner: ProcessRunner {
         return ProcessOutput(exitCode: timedOut ? 124 : state.code, stdout: timedOut ? "" : output.string)
     }
 
-    private func wait(_ pid: pid_t, request: ProcessRequest, finished: DispatchSemaphore) -> Bool {
+    /// Waits for the child until the timeout, or until the exit grace after its answer; true on a timeout.
+    private func wait(_ pid: pid_t, request: ProcessRequest, answeredAt: () -> DispatchTime?,
+        finished: DispatchSemaphore) -> Bool {
         let deadline = DispatchTime.now() + max(request.timeout, 0)
         while finished.wait(timeout: min(deadline, .now() + 0.05)) == .timedOut {
-            if request.isCancelled() || DispatchTime.now() >= deadline {
+            let graceEnd = answeredAt().map { $0 + max(request.exitGrace, 0) } ?? deadline
+            if request.isCancelled() || DispatchTime.now() >= min(deadline, graceEnd) {
                 stopGroup(pid, finished: finished)
-                return !request.isCancelled()
+                return !request.isCancelled() && answeredAt() == nil
             }
         }
         return false
@@ -162,12 +166,15 @@ private final class ProcessInput: @unchecked Sendable {
     private let text: String
     private let closesWhen: (@Sendable (String) -> Bool)?
     private var isOpen = true
+    private var answered: DispatchTime?
 
     init(text: String, closesWhen: (@Sendable (String) -> Bool)?) {
         self.text = text; self.closesWhen = closesWhen
     }
 
     var childDescriptor: Int32 { pipe.fileHandleForReading.fileDescriptor }
+    /// When the output first satisfied `closesWhen`.
+    var answeredAt: DispatchTime? { lock.withLock { answered } }
 
     /// Writes the text once the child holds the read end, without blocking, so the timeout always runs: text the
     /// full pipe cannot take is dropped. A child that already exited makes the write fail instead of raising
@@ -183,7 +190,9 @@ private final class ProcessInput: @unchecked Sendable {
     }
 
     func observe(_ output: String) {
-        if closesWhen?(output) == true { close() }
+        guard answeredAt == nil, closesWhen?(output) == true else { return }
+        lock.withLock { answered = .now() }
+        close()
     }
 
     func close() {
