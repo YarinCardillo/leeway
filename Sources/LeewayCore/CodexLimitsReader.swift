@@ -11,8 +11,13 @@ public struct CodexLimitsReader: Sendable {
         #"{"method":"initialized"}"#,
         #"{"method":"account/rateLimits/read","id":1}"#,
     ]
-    /// Variables that would make Codex use another account than the folder's saved login.
-    private static let removedEnvironment: Set<String> = ["CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]
+    /// Variables that would make Codex use another account than the folder's saved login: keys, an access token,
+    /// and the workload identity settings Codex 0.172 reads before that login.
+    private static let removedEnvironment: Set<String> = [
+        "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_FEDERATION_RULE_ID",
+        "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_IDENTITY_TOKEN_SOURCE", "SPIFFE_ENDPOINT_SOCKET", "OPENAI_SPIFFE_AUDIENCE",
+        "OPENAI_SPIFFE_ID", "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+    ]
 
     private let runner: any ProcessRunner
     private let environment: [String: String]

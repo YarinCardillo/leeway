@@ -45,7 +45,9 @@ private func limitsReader(_ output: ProcessOutput, environment: [String: String]
 @Test func codexLimits_Request_AsksTheFolderAccountThroughTheAppServer() throws {
     let (reader, runner) = limitsReader(ProcessOutput(exitCode: 0, stdout: appServerOutput()), environment: [
         "PATH": "/usr/bin", "CODEX_HOME": "/other", "OPENAI_API_KEY": "test-key", "CODEX_API_KEY": "test-key",
-        "CODEX_ACCESS_TOKEN": "test-token"])
+        "CODEX_ACCESS_TOKEN": "test-token", "OPENAI_FEDERATION_RULE_ID": "test-rule", "OPENAI_IDENTITY_TOKEN_FILE": "/test/token",
+        "OPENAI_IDENTITY_TOKEN_SOURCE": "test", "SPIFFE_ENDPOINT_SOCKET": "/test/socket", "OPENAI_SPIFFE_AUDIENCE": "test",
+        "OPENAI_SPIFFE_ID": "test", "OPENAI_WORKLOAD_IDENTITY_CONTEXT": "test"])
     _ = try reader.read(codexTarget)
     let request = try #require(runner.calls.first)
     #expect(runner.calls.count == 1)
