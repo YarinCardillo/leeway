@@ -60,3 +60,19 @@ private func codexService(_ home: URL, store: SnapshotStore, runner: any Process
     #expect(!account.stale)
     #expect(account.error == nil)
 }
+
+@Test func codexRefresh_UnreadableRolloutLog_StillReadsTheAppServer() async throws {
+    let home = try codexHome(logAge: 8 * hour, week: 9)
+    let log = home.appendingPathComponent(".codex/sessions/rollout-one.jsonl")
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: log.path)
+    defer {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
+        try? FileManager.default.removeItem(at: home)
+    }
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 40, five: 3)))
+    let account = try #require(try await codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner)
+        .status(refresh: true).accounts.first)
+    #expect(account.sevenDay.pct == 40)
+    #expect(!account.stale)
+    #expect(account.error == nil)
+}

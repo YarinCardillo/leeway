@@ -39,13 +39,22 @@ struct SourceReadings: Sendable {
     /// polls and stand in when the app server cannot answer; its failure is still reported, so an old log
     /// reading never passes for a current one.
     private func codexReadings(_ target: Target, cancellation: ReadingCancellation) throws -> (String, [Snapshot], AccountReadError?) {
-        let logs = try CodexReader.history(home: target.configDir, account: target.id)
+        let logs = codexLogs(target)
         do {
             let current = try CodexLimitsReader(runner: runner, environment: environment, clock: clock,
                 isCancelled: { cancellation.isCancelled }).read(target)
             return (target.id, logs + [current], nil)
         } catch let error as AccountReadError {
             return (target.id, logs, error)
+        }
+    }
+
+    /// The logs only supplement the app server, so an unreadable rollout never stops its request.
+    private func codexLogs(_ target: Target) -> [Snapshot] {
+        do { return try CodexReader.history(home: target.configDir, account: target.id) }
+        catch {
+            FileHandle.standardError.write(Data("Codex rollout logs unreadable; reading limits from the Codex CLI only\n".utf8))
+            return []
         }
     }
 }

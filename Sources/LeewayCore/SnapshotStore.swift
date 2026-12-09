@@ -55,7 +55,7 @@ public final class SnapshotStore: @unchecked Sendable {
                 let missingActiveFive = snapshot.fiveHour.pct == nil
                     && (retainedFive?.0.resetsAt ?? .distantPast) > snapshot.at
                 if snapshot.sevenDay.pct != nil, !missingActiveFive {
-                    try clearFailure(snapshot.account)
+                    try clearFailure(snapshot.account, upTo: snapshot.at)
                 } else {
                     // Stamped just after the reading: a failure only counts against readings it follows.
                     try markFailed(snapshot.account, at: snapshot.at.addingTimeInterval(Self.incompleteFailureDelay),
@@ -265,10 +265,12 @@ public final class SnapshotStore: @unchecked Sendable {
         try finish(statement)
     }
 
-    private func clearFailure(_ account: String) throws {
-        let statement = try prepare("DELETE FROM failures WHERE account = ?")
+    /// A reading clears only the failures it follows, as a failure counts only against readings it follows.
+    private func clearFailure(_ account: String, upTo: Date) throws {
+        let statement = try prepare("DELETE FROM failures WHERE account = ? AND at <= ?")
         defer { sqlite3_finalize(statement) }
         bind(account, to: statement, at: 1)
+        sqlite3_bind_double(statement, 2, upTo.timeIntervalSince1970)
         try finish(statement)
     }
 

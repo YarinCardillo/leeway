@@ -48,6 +48,11 @@ window must be retained. Expired windows do not age a fresh source timestamp.
 App `recorded_at` is mapped directly from `as_of`. Events without a valid percentage and reset window are failed
 readings, as are percentages outside 0 to 100. Expired windows have null percentage and reset.
 
+`source` names how Leeway reads the provider: `probe` (a minimal Claude request),
+`codex-app-server` (Codex's `account/rateLimits/read` through its CLI) or `grok-cache`.
+While `error` is set on a Codex account, its reading may come from the rate-limit records
+Codex writes locally instead.
+
 `error` is a safe per-account reason for the latest refresh in this service:
 `cli_missing`, `timeout`, `not_signed_in`, `invalid_output`, `probe_failed` (the Claude probe
 exited with an error and printed no usage event, or Codex's app server gave no rate limits answer) or `no_rate_limit_event` (the probe ended

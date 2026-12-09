@@ -163,11 +163,10 @@ public actor UsageService: UsageProvider {
             try Task.checkCancellation()
             for (id, snapshots, error) in readings {
                 sourceErrors[id] = error
+                // Log readings that stand in for a failed Codex request are older than its failure, so they keep it.
+                if snapshots.isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
                 let backfill = try await backfillPoints(targets.first { $0.id == id }, snapshots: snapshots)
                 for snapshot in snapshots { try store.record(snapshot, estimated: snapshot == snapshots.last ? backfill : []) }
-                // Marked after recording, because recording clears the account's failure: log readings that
-                // stood in for a failed Codex request must not hide that failure.
-                if snapshots.isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
             }
         }
         refreshTask = task
