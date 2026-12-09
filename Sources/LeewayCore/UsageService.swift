@@ -176,7 +176,10 @@ public actor UsageService: UsageProvider {
     /// Estimates the current week for an account that has never been read, from its own transcripts.
     /// Runs once per account: any earlier real reading under the account or its aliases skips it.
     private func backfillPoints(_ target: Target?, snapshots: [Snapshot]) async throws -> [HistoryPoint] {
-        guard let target, target.provider != .grok, snapshots.count == 1, let anchor = snapshots.first, let weekReset = anchor.sevenDay.resetsAt,
+        // The first real reading of the current week anchors the estimate of the time before it; Codex
+        // batches hold log readings, oldest first, before the app server's.
+        guard let target, target.provider != .grok, let weekReset = snapshots.last?.sevenDay.resetsAt,
+              let anchor = snapshots.first(where: { $0.sevenDay.resetsAt == weekReset && $0.sevenDay.pct != nil }),
               anchor.at > weekReset.addingTimeInterval(-Forecaster.week) else { return [] }
         let ids = TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts)
         guard try ids.allSatisfy({ try !store.hasReadings($0) }) else { return [] }

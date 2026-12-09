@@ -76,3 +76,42 @@ private func codexService(_ home: URL, store: SnapshotStore, runner: any Process
     #expect(!account.stale)
     #expect(account.error == nil)
 }
+
+@Test func codexRefresh_FailedRequestWithAPartialLog_AnotherProcessSeesTheRequestFailure() async throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions")
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    // The log keeps only the weekly window while an earlier reading's five-hour window is still active.
+    try codexLine(at: now.addingTimeInterval(-hour), week: 9).replacingOccurrences(of: "\"primary\":", with: "\"ignored\":")
+        .write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-2 * hour),
+        fiveHour: UsageWindow(pct: 2, resetsAt: now.addingTimeInterval(hour)), sevenDay: UsageWindow(pct: 8, resetsAt: reset)))
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")))
+        .status(refresh: true)
+    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(account.stale)
+    #expect(account.error == .cliMissing)
+}
+
+private func tokenLine(_ at: Date) -> String {
+    "{\"timestamp\":\"\(ISO8601DateFormatter().string(from: at))\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\","
+        + "\"info\":{\"last_token_usage\":{\"input_tokens\":100,\"output_tokens\":50}}}}"
+}
+
+@Test func codexRefresh_NewAccountWithOneLogReading_BackfillsTheWeekBeforeIt() async throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions")
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let lines = [-60.0, -40, -20, -5].map { tokenLine(now.addingTimeInterval($0 * hour)) } + [codexLine(at: now.addingTimeInterval(-2 * hour), week: 9)]
+    try lines.joined(separator: "\n").write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 12, five: 3)))
+    let document = try await codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner).status(refresh: true)
+    let history = try #require(document.history["codex-default"])
+    let estimated = history.filter(\.estimated)
+    #expect(!estimated.isEmpty)
+    #expect(estimated.allSatisfy { $0.at < now.addingTimeInterval(-2 * hour) && $0.pct <= 9 })
+    #expect(history.filter { !$0.estimated }.map(\.pct) == [9, 12])
+}

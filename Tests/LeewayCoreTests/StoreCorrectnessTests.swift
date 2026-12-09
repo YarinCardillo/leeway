@@ -86,3 +86,11 @@ func store_OlderBuildStartingWhileANewerOneMigrates_NeverLowersTheStoredVersion(
     try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(1), sevenDay: UsageWindow(pct: 10, resetsAt: reset)))
     #expect(try !store.hasFailure("codex-default"))
 }
+
+@Test func store_OlderFailure_DoesNotReplaceANewerOne() throws {
+    let store = try SnapshotStore(path: ":memory:")
+    try store.markFailed("codex-default", at: now, reason: .cliMissing)
+    try store.markFailed("codex-default", at: now.addingTimeInterval(-hour), reason: .invalidOutput)
+    #expect(try store.failureReason("codex-default", after: now.addingTimeInterval(-2 * hour)) == .cliMissing)
+    #expect(try store.hasFailure("codex-default", after: now.addingTimeInterval(-hour / 2)))
+}

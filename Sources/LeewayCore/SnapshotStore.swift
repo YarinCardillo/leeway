@@ -116,9 +116,13 @@ public final class SnapshotStore: @unchecked Sendable {
     }
 
     /// Persists failure state, with its safe reason, without replacing the last successful reading.
+    /// The newest failure wins: an older one, such as an incomplete log reading, never replaces it.
     public func markFailed(_ account: String, at: Date, reason: AccountReadError? = nil) throws {
         try lock.withLock {
-            let statement = try prepare("INSERT OR REPLACE INTO failures(account, at, reason) VALUES (?, ?, ?)")
+            let statement = try prepare("""
+                INSERT INTO failures(account, at, reason) VALUES (?, ?, ?) ON CONFLICT(account)
+                DO UPDATE SET at = excluded.at, reason = excluded.reason WHERE excluded.at >= failures.at
+                """)
             defer { sqlite3_finalize(statement) }
             bind(account, to: statement, at: 1)
             sqlite3_bind_double(statement, 2, at.timeIntervalSince1970)
