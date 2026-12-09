@@ -44,7 +44,8 @@ private func limitsReader(_ output: ProcessOutput, environment: [String: String]
 
 @Test func codexLimits_Request_AsksTheFolderAccountThroughTheAppServer() throws {
     let (reader, runner) = limitsReader(ProcessOutput(exitCode: 0, stdout: appServerOutput()), environment: [
-        "PATH": "/usr/bin", "CODEX_HOME": "/other", "OPENAI_API_KEY": "test-key", "CODEX_API_KEY": "test-key"])
+        "PATH": "/usr/bin", "CODEX_HOME": "/other", "OPENAI_API_KEY": "test-key", "CODEX_API_KEY": "test-key",
+        "CODEX_ACCESS_TOKEN": "test-token"])
     _ = try reader.read(codexTarget)
     let request = try #require(runner.calls.first)
     #expect(runner.calls.count == 1)

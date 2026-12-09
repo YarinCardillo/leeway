@@ -115,3 +115,19 @@ private func tokenLine(_ at: Date) -> String {
     #expect(estimated.allSatisfy { $0.at < now.addingTimeInterval(-2 * hour) && $0.pct <= 9 })
     #expect(history.filter { !$0.estimated }.map(\.pct) == [9, 12])
 }
+
+@Test func codexRefresh_NewAccountWhoseAnswerLacksTheWeek_BackfillsFromTheLogReading() async throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions")
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let lines = [-60.0, -40, -20, -5].map { tokenLine(now.addingTimeInterval($0 * hour)) } + [codexLine(at: now.addingTimeInterval(-2 * hour), week: 9)]
+    try lines.joined(separator: "\n").write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
+    let fiveHourOnly = "{\"id\":0,\"result\":{}}\n{\"id\":1,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":3,"
+        + "\"windowDurationMins\":300,\"resetsAt\":\(now.addingTimeInterval(hour).timeIntervalSince1970)},\"secondary\":null}}}\n"
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: fiveHourOnly))
+    let document = try await codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner).status(refresh: true)
+    let estimated = try #require(document.history["codex-default"]).filter(\.estimated)
+    #expect(!estimated.isEmpty)
+    #expect(estimated.allSatisfy { $0.at < now.addingTimeInterval(-2 * hour) && $0.pct <= 9 })
+}

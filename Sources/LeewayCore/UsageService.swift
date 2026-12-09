@@ -166,9 +166,10 @@ public actor UsageService: UsageProvider {
                 // Stored first, so another process never sees the log readings that stand in for a failed
                 // Codex request without that failure; they are recorded without clearing it.
                 if snapshots.isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
-                let backfill = try await backfillPoints(targets.first { $0.id == id }, snapshots: snapshots)
+                let anchor = Self.backfillAnchor(snapshots)
+                let backfill = try await backfillPoints(targets.first { $0.id == id }, anchor: anchor)
                 for snapshot in snapshots {
-                    try store.record(snapshot, estimated: snapshot == snapshots.last ? backfill : [], clearsFailure: error == nil)
+                    try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], clearsFailure: error == nil)
                 }
             }
         }
@@ -178,11 +179,8 @@ public actor UsageService: UsageProvider {
 
     /// Estimates the current week for an account that has never been read, from its own transcripts.
     /// Runs once per account: any earlier real reading under the account or its aliases skips it.
-    private func backfillPoints(_ target: Target?, snapshots: [Snapshot]) async throws -> [HistoryPoint] {
-        // The first real reading of the current week anchors the estimate of the time before it; Codex
-        // batches hold log readings, oldest first, before the app server's.
-        guard let target, target.provider != .grok, let weekReset = snapshots.last?.sevenDay.resetsAt,
-              let anchor = snapshots.first(where: { $0.sevenDay.resetsAt == weekReset && $0.sevenDay.pct != nil }),
+    private func backfillPoints(_ target: Target?, anchor: Snapshot?) async throws -> [HistoryPoint] {
+        guard let target, target.provider != .grok, let anchor, let weekReset = anchor.sevenDay.resetsAt,
               anchor.at > weekReset.addingTimeInterval(-Forecaster.week) else { return [] }
         let ids = TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts)
         guard try ids.allSatisfy({ try !store.hasReadings($0) }) else { return [] }
@@ -193,6 +191,13 @@ public actor UsageService: UsageProvider {
                 continuation.resume(returning: Backfill.points(transcripts: folder, window: window, anchor: anchor))
             }
         }
+    }
+
+    /// The first reading of the newest week in a batch anchors the estimate of the time before it. Codex batches
+    /// hold log readings, oldest first, before the app server's, which may lack the weekly window.
+    private static func backfillAnchor(_ snapshots: [Snapshot]) -> Snapshot? {
+        guard let weekReset = snapshots.last(where: { $0.sevenDay.pct != nil })?.sevenDay.resetsAt else { return nil }
+        return snapshots.first { $0.sevenDay.resetsAt == weekReset && $0.sevenDay.pct != nil }
     }
 
     private func waitForRefresh(_ task: Task<Void, Error>) async throws {
