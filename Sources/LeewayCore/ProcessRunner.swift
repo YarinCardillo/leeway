@@ -5,7 +5,8 @@ public struct ProcessRequest: Sendable {
     public let arguments: [String]
     public let environment: [String: String]
     public let workingDirectory: URL
-    /// Text written to standard input; it must fit in a pipe buffer (64 KiB). Without it standard input reads /dev/null.
+    /// Text written to standard input in one write that never blocks, so it should stay small: what the pipe
+    /// cannot take at once (a few KiB at least) is dropped. Without it standard input reads /dev/null.
     public let input: String?
     /// Keeps standard input open until the output read so far satisfies it, for servers that stop at end of input.
     /// Without it standard input closes right after `input` is written.

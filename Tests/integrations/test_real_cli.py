@@ -67,6 +67,12 @@ def get_advice(port, **changes):
         return json.load(response)
 
 
+def isolated_env(changes=None):
+    """The test environment without the developer's account folders and CLIs, so no test reads a real account."""
+    inherited = {key: value for key, value in os.environ.items() if key not in ("CODEX_HOME", "CLAUDE_CONFIG_DIR")}
+    return {**inherited, "PATH": "/usr/bin:/bin", **(changes or {})}
+
+
 @contextlib.contextmanager
 def running_server(real_cli, home, policy, env=None):
     with socket.socket() as reservation:
@@ -75,7 +81,7 @@ def running_server(real_cli, home, policy, env=None):
     policy.write_text(f"port = {port}\n" + policy.read_text())
     with (home / "server.log").open("w+") as log:
         process = subprocess.Popen([str(real_cli), "--home", str(home), "--policy", str(policy), "serve"],
-                                   env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL,
+                                   env=isolated_env(env), stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=log)
         try:
             deadline = time.monotonic() + 5
@@ -121,7 +127,7 @@ def test_finding_4_running_server_reloads_valid_policy_and_retains_last_valid(re
     policy = tmp_path / "policy.toml"
     policy.write_text('poll_minutes = 15\n[[accounts]]\nid = "code"\nprovider = "codex"\n'
                       'config_dir = "~/.codex"\ntarget_low = 40\ntarget_high = 100\nover_target = "block"\n')
-    with running_server(real_cli, tmp_path, policy, {"PATH": "/usr/bin:/bin"}) as (port, _):
+    with running_server(real_cli, tmp_path, policy) as (port, _):
         wait_for_reading(port)
         assert get_status(port)["accounts"][0]["target_high"] == 100
         assert get_advice(port)["verdict"] == "go"
@@ -286,7 +292,7 @@ def test_advice_uses_status_forecast_not_next_round(real_cli, tmp_path, used, st
     (sessions / "rollout-forecast.jsonl").write_text("\n".join(rows))
     policy = tmp_path / "policy.toml"
     policy.write_text("")
-    with running_server(real_cli, tmp_path, policy, {"PATH": "/usr/bin:/bin"}) as (port, _):
+    with running_server(real_cli, tmp_path, policy) as (port, _):
         deadline = time.monotonic() + 3
         while True:
             account = get_status(port)["accounts"][0]
@@ -327,7 +333,7 @@ def refresh_codex(real_cli, home, path):
     policy = home / "policy.toml"
     policy.write_text("")
     result = subprocess.run([str(real_cli), "--home", str(home), "--policy", str(policy), "refresh", "--json"],
-                            env={**os.environ, "PATH": path}, stdin=subprocess.DEVNULL,
+                            env=isolated_env({"PATH": path}), stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)["accounts"][0]

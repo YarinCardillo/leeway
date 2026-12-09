@@ -169,13 +169,16 @@ private final class ProcessInput: @unchecked Sendable {
 
     var childDescriptor: Int32 { pipe.fileHandleForReading.fileDescriptor }
 
-    /// Writes the text once the child holds the read end. A child that already exited makes the write fail
-    /// instead of raising SIGPIPE; its exit status and output report the outcome.
+    /// Writes the text once the child holds the read end, without blocking, so the timeout always runs: text the
+    /// full pipe cannot take is dropped. A child that already exited makes the write fail instead of raising
+    /// SIGPIPE; its exit status and output report the outcome.
     func start() {
         try? pipe.fileHandleForReading.close()
         let writer = pipe.fileHandleForWriting
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
-        try? writer.write(contentsOf: Data(text.utf8))
+        _ = fcntl(writer.fileDescriptor, F_SETFL, fcntl(writer.fileDescriptor, F_GETFL) | O_NONBLOCK)
+        // One write call: FileHandle retries a full pipe, which would block again.
+        _ = Array(text.utf8).withUnsafeBytes { Darwin.write(writer.fileDescriptor, $0.baseAddress, $0.count) }
         if closesWhen == nil { close() }
     }
 

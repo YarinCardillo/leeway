@@ -107,3 +107,12 @@ private func serverRequest(closesInputWhen: (@Sendable (String) -> Bool)?) -> Pr
     #expect(output.exitCode == 0)
     #expect(output.stdout == "")
 }
+
+@Test func systemRunner_ChildNotReadingALargeInput_StillTimesOut() throws {
+    let start = Date()
+    let output = try SystemProcessRunner().run(ProcessRequest(executable: "/bin/sleep", arguments: ["5"], environment: [:],
+        workingDirectory: FileManager.default.temporaryDirectory, input: String(repeating: "x", count: 1024 * 1024),
+        timeout: 0.3))
+    #expect(output.exitCode == 124)
+    #expect(Date().timeIntervalSince(start) < 3)
+}

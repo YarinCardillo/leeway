@@ -51,7 +51,8 @@ readings, as are percentages outside 0 to 100. Expired windows have null percent
 `source` names how Leeway reads the provider: `probe` (a minimal Claude request),
 `codex-app-server` (Codex's `account/rateLimits/read` through its CLI) or `grok-cache`.
 While `error` is set on a Codex account, its reading may come from the rate-limit records
-Codex writes locally instead.
+Codex writes locally instead. Earlier builds, which read Codex only from those records,
+reported `codex-log`; the value stays in the schema for clients that still meet it.
 
 `error` is a safe per-account reason for the latest refresh in this service:
 `cli_missing`, `timeout`, `not_signed_in`, `invalid_output`, `probe_failed` (the Claude probe
@@ -141,7 +142,7 @@ refresh).
         "five_hour": {"$ref": "#/$defs/window"},
         "seven_day": {"$ref": "#/$defs/window"},
         "forecast": {"$ref": "#/$defs/forecast"},
-        "source": {"enum": ["probe", "codex-app-server", "grok-cache", null]},
+        "source": {"enum": ["probe", "codex-app-server", "codex-log", "grok-cache", null]},
         "stale": {"type": "boolean"},
         "error": {"enum": ["cli_missing", "timeout", "not_signed_in", "invalid_output", "probe_failed", "no_rate_limit_event", null]},
         "as_of": {"$ref": "#/$defs/moment"},
