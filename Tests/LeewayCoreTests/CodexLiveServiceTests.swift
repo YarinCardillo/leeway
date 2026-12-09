@@ -40,6 +40,7 @@ private func codexService(_ home: URL, store: SnapshotStore, runner: any Process
     #expect(account.asOf == now.addingTimeInterval(-8 * hour))
     #expect(account.stale)
     #expect(account.error == .cliMissing)
+    #expect(account.source == "codex-log")
     // A process that did not poll shows the same reason, from the shared store.
     let reader = codexService(home, store: store, runner: FakeRunner())
     let cached = try #require(try await reader.status().accounts.first)
@@ -140,7 +141,19 @@ private func tokenLine(_ at: Date) -> String {
         .status().accounts.first)
     #expect(account.sevenDay.pct == 95)
     #expect(!account.stale)
+    #expect(account.source == "codex-log")
     #expect(runner.calls.isEmpty)
+}
+
+@Test func codexStatus_ReadingFromAnEarlierBuild_ReportsTheLogSource() async throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-60), sevenDay: UsageWindow(pct: 9, resetsAt: reset)))
+    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(account.sevenDay.pct == 9)
+    #expect(account.source == "codex-log")
 }
 
 @Test func codexStatus_NoPollerAfterAFailedRequest_KeepsTheFailure() async throws {
@@ -168,4 +181,20 @@ private func tokenLine(_ at: Date) -> String {
     #expect(account.sevenDay.pct == 30)
     #expect(account.error == .cliMissing)
     #expect(account.stale)
+}
+
+@Test func codexRefresh_AnswerWithoutFiveHourAfterAnExpiredLogWindow_ReportsTheAppServer() async throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-10 * hour),
+        fiveHour: UsageWindow(pct: 40, resetsAt: now.addingTimeInterval(-5 * hour)), sevenDay: UsageWindow(pct: 9, resetsAt: reset),
+        source: .codexLog))
+    let weekOnly = "{\"id\":0,\"result\":{}}\n{\"id\":1,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":12,"
+        + "\"windowDurationMins\":10080,\"resetsAt\":\(reset.timeIntervalSince1970)},\"secondary\":null}}}\n"
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: weekOnly))
+    let account = try #require(try await codexService(home, store: store, runner: runner).status(refresh: true).accounts.first)
+    #expect(account.sevenDay.pct == 12)
+    #expect(account.source == "codex-app-server")
 }

@@ -360,3 +360,4 @@ def test_codex_refresh_without_its_cli_keeps_the_log_reading_and_says_why(real_c
     assert account["seven_day"]["pct"] == 60
     assert account["error"] == "cli_missing"
     assert account["stale"] is True
+    assert account["source"] == "codex-log"

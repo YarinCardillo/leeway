@@ -21,6 +21,7 @@ public actor UsageService: UsageProvider {
     private var refreshTask: Task<Void, Error>?
     private var sourceErrors: [String: AccountReadError] = [:]
     private var refreshingIDs: Set<String> = []
+    private var isRefreshLaunchingCLI = false
     private let home: URL
     private var policy: Policy
     private let policyFile: URL?
@@ -47,7 +48,7 @@ public actor UsageService: UsageProvider {
         reloadPolicy()
         let targets = try discoveredTargets()
         if refresh { try await refreshOrRequest(targets) }
-        else if refreshTask == nil, !isPollerElsewhere { try await readLocalSources(targets) }
+        else if refreshTask == nil, !isPollerElsewhere { try await refreshReadings(targets.filter { $0.provider != .claude }, launchesCLI: false) }
         reloadPolicy()
         return try cachedStatus()
     }
@@ -148,47 +149,46 @@ public actor UsageService: UsageProvider {
         catch { FileHandle.standardError.write(Data("invalid policy update; keeping the last valid policy\n".utf8)) }
     }
 
-    private func refreshReadings(_ targets: [Target]) async throws {
+    /// Reads the targets, one read at a time. Without `launchesCLI` no CLI runs and Codex gives only its logs.
+    private func refreshReadings(_ targets: [Target], launchesCLI: Bool = true) async throws {
         guard !targets.isEmpty else { return }
         if let refreshTask {
-            let covered = refreshingIDs
+            // A read that launched no CLI covers nothing a request still has to add.
+            let covered = launchesCLI && !isRefreshLaunchingCLI ? [] : refreshingIDs
             try await waitForRefresh(refreshTask)
-            try await refreshReadings(targets.filter { !covered.contains($0.id) })
+            try await refreshReadings(targets.filter { !covered.contains($0.id) }, launchesCLI: launchesCLI)
             return
         }
         let reader = SourceReadings(home: home, runner: runner, environment: environment, clock: clock)
-        refreshingIDs = Set(targets.map(\.id))
+        refreshingIDs = Set(targets.map(\.id)); isRefreshLaunchingCLI = launchesCLI
         let task = Task {
             defer { refreshTask = nil; refreshingIDs = [] }
-            let readings = await reader.read(targets)
+            let readings = await reader.read(targets, launchesCLI: launchesCLI)
             try Task.checkCancellation()
             for (id, snapshots, error) in readings {
-                sourceErrors[id] = error
-                // Stored first, so another process never sees the log readings that stand in for a failed
-                // Codex request without that failure; they are recorded without clearing it.
-                if snapshots.isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
-                try await record(snapshots, for: targets.first { $0.id == id }, standsIn: error != nil)
+                let target = targets.first { $0.id == id }
+                // Codex logs read without a request say nothing about whether a request fails.
+                if launchesCLI || target?.provider != .codex { try markOutcome(id, isEmpty: snapshots.isEmpty, error: error) }
+                try await record(snapshots, for: target)
             }
         }
         refreshTask = task
         try await waitForRefresh(task)
     }
 
-    /// Reads what needs no CLI: Grok Bot's cache, and the Codex logs, which never change a Codex request's failure.
-    private func readLocalSources(_ targets: [Target]) async throws {
-        try await refreshReadings(targets.filter { $0.provider == .grok })
-        let codex = targets.filter { $0.provider == .codex }
-        let reader = SourceReadings(home: home, runner: runner, environment: environment, clock: clock)
-        for (id, snapshots) in await reader.codexLogs(codex) {
-            try await record(snapshots, for: codex.first { $0.id == id }, standsIn: true)
-        }
+    /// Stored before the readings, so another process never sees log readings that stand in for a failed
+    /// Codex request without that failure.
+    private func markOutcome(_ id: String, isEmpty: Bool, error: AccountReadError?) throws {
+        sourceErrors[id] = error
+        if isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
     }
 
-    private func record(_ snapshots: [Snapshot], for target: Target?, standsIn: Bool) async throws {
+    private func record(_ snapshots: [Snapshot], for target: Target?) async throws {
         let anchor = Self.backfillAnchor(snapshots)
         let backfill = try await backfillPoints(target, anchor: anchor)
         for snapshot in snapshots {
-            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], standsIn: standsIn)
+            // Log readings stand in for the request: only the request decides whether the account failed.
+            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], standsIn: snapshot.source == .codexLog)
         }
     }
 
@@ -237,7 +237,7 @@ public actor UsageService: UsageProvider {
         }.map { $0.configDir.path }
         return AccountStatus(id: target.id, label: target.label, provider: target.provider, configDir: target.configDir.path,
             registered: target.registered, aliases: aliases, plan: snapshot?.plan, fiveHour: five, sevenDay: week, forecast: forecast,
-            source: snapshot.map { _ in target.provider == .claude ? "probe" : target.provider == .codex ? "codex-app-server" : "grok-cache" },
+            source: snapshot.map { ($0.source ?? .presumed(for: target.provider)).rawValue },
             stale: snapshot == nil || old || failed || incomplete || error != nil, error: error, asOf: snapshot?.at,
             targetLow: configuration?.targetLow ?? 75, targetHigh: configuration?.targetHigh ?? 100)
     }
@@ -250,13 +250,15 @@ public actor UsageService: UsageProvider {
             return reading.1
         }
         let at = ([newest.at] + contributing).min() ?? newest.at
-        return (Snapshot(account: newest.account, at: at, plan: newest.plan,
-            fiveHour: five?.0 ?? UsageWindow(), sevenDay: week?.0 ?? UsageWindow()), at < newest.at)
+        let windowSources = [five, week].compactMap { $0 }.filter { ($0.0.resetsAt ?? .distantPast) > now }.map(\.2)
+        return (Snapshot(account: newest.account, at: at, plan: newest.plan, fiveHour: five?.0 ?? UsageWindow(),
+            sevenDay: week?.0 ?? UsageWindow(), source: ReadingSource.common(windowSources.isEmpty ? [newest.source] : windowSources)),
+            at < newest.at)
     }
 
-    private func latestWindow(_ readings: [Snapshot], _ key: KeyPath<Snapshot, UsageWindow>) -> (UsageWindow, Date)? {
+    private func latestWindow(_ readings: [Snapshot], _ key: KeyPath<Snapshot, UsageWindow>) -> (UsageWindow, Date, ReadingSource?)? {
         readings.filter { $0[keyPath: key].pct != nil && $0[keyPath: key].resetsAt != nil }
-            .max { $0.at < $1.at }.map { ($0[keyPath: key], $0.at) }
+            .max { $0.at < $1.at }.map { ($0[keyPath: key], $0.at, $0.source) }
     }
 
     private func visible(_ window: UsageWindow?, now: Date) -> UsageWindow {

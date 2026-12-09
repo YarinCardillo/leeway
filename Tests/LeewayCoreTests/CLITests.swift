@@ -80,7 +80,7 @@ private struct MissingCLIProvider: UsageProvider {
     #expect(raw["accounts_schema"] as? Int == 1)
     #expect(raw["advice_schema"] as? Int == 2)
     #expect(raw["store_schema"] as? Int == SnapshotStore.schemaVersion)
-    #expect(raw["store_schema"] as? Int == 2)
+    #expect(raw["store_schema"] as? Int == 3)
     #expect(try LeewayCLI.runVersion([]) == "leeway " + LeewayVersion.current)
 }
 

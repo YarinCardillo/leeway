@@ -51,6 +51,6 @@ public enum CodexReader {
         }
         guard windows[300] != nil || windows[10080] != nil else { return nil }
         return Snapshot(account: account, at: at, plan: limits["plan_type"] as? String,
-            fiveHour: windows[300] ?? UsageWindow(), sevenDay: windows[10080] ?? UsageWindow())
+            fiveHour: windows[300] ?? UsageWindow(), sevenDay: windows[10080] ?? UsageWindow(), source: .codexLog)
     }
 }

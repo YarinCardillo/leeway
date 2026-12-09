@@ -48,12 +48,13 @@ window must be retained. Expired windows do not age a fresh source timestamp.
 App `recorded_at` is mapped directly from `as_of`. Events without a valid percentage and reset window are failed
 readings, as are percentages outside 0 to 100. Expired windows have null percentage and reset.
 
-`source` names how Leeway reads the provider: `probe` (a minimal Claude request),
-`codex-app-server` (Codex's `account/rateLimits/read` through its CLI) or `grok-cache`.
-A Codex reading may instead come from the rate-limit records Codex writes locally: while
-`error` is set, and when no Leeway process polls (then it is stale once older than the
-polling interval, like any reading). Earlier builds, which read Codex only from those records,
-reported `codex-log`; the value stays in the schema for clients that still meet it.
+`source` names how the reading shown was taken: `probe` (a minimal Claude request),
+`codex-app-server` (Codex's `account/rateLimits/read` through its CLI, which covers the
+account wherever its sessions run), `codex-log` (the rate-limit records Codex writes on this
+machine, which miss sessions run elsewhere) or `grok-cache`. Codex readings come from the logs
+while the request fails and when no Leeway process polls. A reading whose windows come from
+readings of different sources, or one stored before readings kept their source, reports
+`codex-log` for Codex.
 
 `error` is a safe per-account reason for the latest refresh in this service:
 `cli_missing`, `timeout`, `not_signed_in`, `invalid_output`, `probe_failed` (the Claude probe
@@ -317,7 +318,7 @@ last refresh when the validated interval changes, without one-second polling.
 `refresh` and the app's Refresh now explicitly opt in to a probe.
 
 `leeway version [--json]` prints the build's contract without opening the store:
-`{"schema_version":1,"version":"0.3.0","status_schema":5,"accounts_schema":1,"advice_schema":2,"store_schema":2}`.
+`{"schema_version":1,"version":"0.3.0","status_schema":5,"accounts_schema":1,"advice_schema":2,"store_schema":3}`.
 `store_schema` is the layout of `history.sqlite` this build reads and writes (SQLite
 `user_version`). A build whose `store_schema` is older than the file's refuses `status`,
 `refresh`, `headroom`, `advise` and `serve` before touching it, prints

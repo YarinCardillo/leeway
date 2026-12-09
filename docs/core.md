@@ -124,7 +124,8 @@ older than the polling interval are stale; Grok Bot cache readings retain their
 source time and are not stale merely because no new request has been made.
 
 The database carries its layout in SQLite's `user_version` (`SnapshotStore.schemaVersion`,
-2 today: 1 added failure reasons and refresh requests, 2 added the `estimated` column on snapshots). Opening migrates an older file in place and stamps it. A file stamped higher than
+3 today: 1 added failure reasons and refresh requests, 2 added the `estimated` column on snapshots,
+3 added the `source` column, how each reading was taken, null for readings stored before it). Opening migrates an older file in place and stamps it. A file stamped higher than
 the build knows is refused with `CoreError.storeNewerThanBinary` before any change, so an
 older helper cannot corrupt data a newer one wrote. Raise the number with every migration.
 

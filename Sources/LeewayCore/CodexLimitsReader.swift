@@ -64,7 +64,7 @@ public struct CodexLimitsReader: Sendable {
         }
         guard windows[300] != nil || windows[10080] != nil else { throw AccountReadError.invalidOutput }
         return Snapshot(account: account, at: clock(), plan: limits["planType"] as? String,
-            fiveHour: windows[300] ?? UsageWindow(), sevenDay: windows[10080] ?? UsageWindow())
+            fiveHour: windows[300] ?? UsageWindow(), sevenDay: windows[10080] ?? UsageWindow(), source: .codexAppServer)
     }
 
     /// The complete output line answering the limits request, if it has arrived.

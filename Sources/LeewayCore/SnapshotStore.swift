@@ -5,8 +5,9 @@ import CSQLite
 public final class SnapshotStore: @unchecked Sendable {
     /// The store layout this build reads and writes, kept in SQLite's `user_version`.
     /// 1 is the layout with failure reasons and refresh requests; 2 adds the `estimated` mark on
-    /// backfilled history. Older databases are migrated in place. Raise it with every migration, never lower it.
-    public static let schemaVersion = 2
+    /// backfilled history; 3 adds the `source` of each reading. Older databases are migrated in place.
+    /// Raise it with every migration, never lower it.
+    public static let schemaVersion = 3
 
     private static let incompleteFailureDelay: TimeInterval = 0.001
 
@@ -75,7 +76,7 @@ public final class SnapshotStore: @unchecked Sendable {
     /// Returns each window's latest valid reading, with the oldest contributing timestamp.
     public func latest(_ account: String) throws -> Snapshot? {
         try lock.withLock {
-            let statement = try prepare("SELECT at, plan, five_pct, five_reset, week_pct, week_reset FROM snapshots WHERE account = ? AND estimated = 0 ORDER BY at DESC LIMIT 1")
+            let statement = try prepare("SELECT at, plan, source FROM snapshots WHERE account = ? AND estimated = 0 ORDER BY at DESC LIMIT 1")
             defer { sqlite3_finalize(statement) }
             bind(account, to: statement, at: 1)
             guard try row(statement) else { return nil }
@@ -86,8 +87,11 @@ public final class SnapshotStore: @unchecked Sendable {
                 guard let reading, (reading.0.resetsAt ?? .distantPast) > latest else { return nil }
                 return reading.1
             }
-            return Snapshot(account: account, at: ([latest] + contributing).min() ?? latest,
-                plan: text(statement, 1), fiveHour: five?.0 ?? UsageWindow(), sevenDay: week?.0 ?? UsageWindow())
+            // Only windows still active at the latest reading say where the shown values came from.
+            let windowSources = [five, week].compactMap { $0 }.filter { ($0.0.resetsAt ?? .distantPast) > latest }.map(\.2)
+            let sources = windowSources.isEmpty ? [text(statement, 2).flatMap(ReadingSource.init(rawValue:))] : windowSources
+            return Snapshot(account: account, at: ([latest] + contributing).min() ?? latest, plan: text(statement, 1),
+                fiveHour: five?.0 ?? UsageWindow(), sevenDay: week?.0 ?? UsageWindow(), source: ReadingSource.common(sources))
         }
     }
 
@@ -202,6 +206,7 @@ public final class SnapshotStore: @unchecked Sendable {
             try execute("CREATE TABLE IF NOT EXISTS failures (account TEXT PRIMARY KEY NOT NULL, at REAL NOT NULL, reason TEXT)")
             try addColumn("reason", definition: "TEXT", to: "failures")
             try addColumn("estimated", definition: "INTEGER NOT NULL DEFAULT 0", to: "snapshots")
+            try addColumn("source", definition: "TEXT", to: "snapshots")
             try execute("CREATE TABLE IF NOT EXISTS refresh_requests (id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1), at REAL NOT NULL)")
             if storedVersion < schemaVersion { try execute("PRAGMA user_version = \(schemaVersion)") }
             try execute("COMMIT")
@@ -236,9 +241,10 @@ public final class SnapshotStore: @unchecked Sendable {
     private func insertReading(_ snapshot: Snapshot) throws {
         // A real reading replaces an estimate at the same timestamp; it never replaces another real reading.
         let statement = try prepare("""
-            INSERT INTO snapshots (account, at, plan, five_pct, five_reset, week_pct, week_reset) VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO snapshots (account, at, plan, five_pct, five_reset, week_pct, week_reset, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account, at) DO UPDATE SET plan = excluded.plan, five_pct = excluded.five_pct,
-                five_reset = excluded.five_reset, week_pct = excluded.week_pct, week_reset = excluded.week_reset, estimated = 0
+                five_reset = excluded.five_reset, week_pct = excluded.week_pct, week_reset = excluded.week_reset,
+                source = excluded.source, estimated = 0
             WHERE snapshots.estimated = 1
             """)
         defer { sqlite3_finalize(statement) }
@@ -249,6 +255,7 @@ public final class SnapshotStore: @unchecked Sendable {
         bind(snapshot.fiveHour.resetsAt?.timeIntervalSince1970, to: statement, at: 5)
         bind(snapshot.sevenDay.pct, to: statement, at: 6)
         bind(snapshot.sevenDay.resetsAt?.timeIntervalSince1970, to: statement, at: 7)
+        bind(snapshot.source?.rawValue, to: statement, at: 8)
         try finish(statement)
     }
 
@@ -278,17 +285,17 @@ public final class SnapshotStore: @unchecked Sendable {
         try finish(statement)
     }
 
-    private func latestWindow(_ account: String, weekly: Bool) throws -> (UsageWindow, Date)? {
+    private func latestWindow(_ account: String, weekly: Bool) throws -> (UsageWindow, Date, ReadingSource?)? {
         let query = weekly
-            ? "SELECT at, week_pct, week_reset FROM snapshots WHERE account = ? AND estimated = 0 AND week_pct IS NOT NULL AND week_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
-            : "SELECT at, five_pct, five_reset FROM snapshots WHERE account = ? AND estimated = 0 AND five_pct IS NOT NULL AND five_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
+            ? "SELECT at, week_pct, week_reset, source FROM snapshots WHERE account = ? AND estimated = 0 AND week_pct IS NOT NULL AND week_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
+            : "SELECT at, five_pct, five_reset, source FROM snapshots WHERE account = ? AND estimated = 0 AND five_pct IS NOT NULL AND five_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
         let statement = try prepare(query)
         defer { sqlite3_finalize(statement) }
         bind(account, to: statement, at: 1)
         guard try row(statement) else { return nil }
         let window = UsageWindow(pct: number(statement, 1),
             resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)))
-        return (window, Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)))
+        return (window, Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)), text(statement, 3).flatMap(ReadingSource.init(rawValue:)))
     }
 
     private func execute(_ sql: String) throws {
