@@ -198,3 +198,17 @@ private func tokenLine(_ at: Date) -> String {
     #expect(account.sevenDay.pct == 12)
     #expect(account.source == "codex-app-server")
 }
+
+@Test func codexRefresh_BatchWithThreeReadingsOfTheWeek_SkipsTheBackfill() async throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent(".codex/sessions")
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let lines = [-60.0, -40, -20, -5].map { tokenLine(now.addingTimeInterval($0 * hour)) }
+        + [-4.0, -3, -2].map { codexLine(at: now.addingTimeInterval($0 * hour), week: 9) }
+    try lines.joined(separator: "\n").write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
+    let store = try SnapshotStore(path: ":memory:")
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 12, five: 3)))
+    _ = try await codexService(home, store: store, runner: runner).status(refresh: true)
+    #expect(try store.windowHistory("codex-default", resetsAt: reset).allSatisfy { !$0.estimated })
+}

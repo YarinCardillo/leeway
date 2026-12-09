@@ -172,3 +172,15 @@ func claudeRejectsOutOfRangeUtilization(_ used: Double) throws {
     #expect(runner.calls.count == 2)
     #expect(runner.calls.allSatisfy { $0.environment["CLAUDE_CONFIG_DIR"] == directory.path })
 }
+
+@Test func codexLogs_ModelSpecificBucket_IsIgnoredAndTheMainOneKept() throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let sessions = home.appendingPathComponent("sessions")
+    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let main = codexLine(at: now.addingTimeInterval(-60), week: 9).replacingOccurrences(of: "\"plan_type\"", with: "\"limit_id\":\"codex\",\"plan_type\"")
+    let other = codexLine(at: now, week: 80).replacingOccurrences(of: "\"plan_type\"", with: "\"limit_id\":\"codex_other_model\",\"plan_type\"")
+    try [main, other].joined(separator: "\n").write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
+    let history = try CodexReader.history(home: home, account: "codex-default")
+    #expect(history.map(\.sevenDay.pct) == [9])
+}

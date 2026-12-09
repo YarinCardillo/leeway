@@ -73,8 +73,9 @@ public final class SnapshotStore: @unchecked Sendable {
         }
     }
 
-    /// Returns each window's latest valid reading, with the oldest contributing timestamp.
-    public func latest(_ account: String) throws -> Snapshot? {
+    /// Returns each window's latest valid reading, with the oldest timestamp and the common source of the
+    /// windows still active at `activeAt`, by default the time of the latest reading.
+    public func latest(_ account: String, activeAt: Date? = nil) throws -> Snapshot? {
         try lock.withLock {
             let statement = try prepare("SELECT at, plan, source FROM snapshots WHERE account = ? AND estimated = 0 ORDER BY at DESC LIMIT 1")
             defer { sqlite3_finalize(statement) }
@@ -83,14 +84,9 @@ public final class SnapshotStore: @unchecked Sendable {
             let five = try latestWindow(account, weekly: false)
             let week = try latestWindow(account, weekly: true)
             let latest = Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
-            let contributing = [five, week].compactMap { reading -> Date? in
-                guard let reading, (reading.0.resetsAt ?? .distantPast) > latest else { return nil }
-                return reading.1
-            }
-            // Only windows still active at the latest reading say where the shown values came from.
-            let windowSources = [five, week].compactMap { $0 }.filter { ($0.0.resetsAt ?? .distantPast) > latest }.map(\.2)
-            let sources = windowSources.isEmpty ? [text(statement, 2).flatMap(ReadingSource.init(rawValue:))] : windowSources
-            return Snapshot(account: account, at: ([latest] + contributing).min() ?? latest, plan: text(statement, 1),
+            let active = [five, week].compactMap { $0 }.filter { ($0.0.resetsAt ?? .distantPast) > (activeAt ?? latest) }
+            let sources = active.isEmpty ? [text(statement, 2).flatMap(ReadingSource.init(rawValue:))] : active.map(\.2)
+            return Snapshot(account: account, at: ([latest] + active.map(\.1)).min() ?? latest, plan: text(statement, 1),
                 fiveHour: five?.0 ?? UsageWindow(), sevenDay: week?.0 ?? UsageWindow(), source: ReadingSource.common(sources))
         }
     }
@@ -208,6 +204,9 @@ public final class SnapshotStore: @unchecked Sendable {
             try addColumn("estimated", definition: "INTEGER NOT NULL DEFAULT 0", to: "snapshots")
             try addColumn("source", definition: "TEXT", to: "snapshots")
             try execute("CREATE TABLE IF NOT EXISTS refresh_requests (id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1), at REAL NOT NULL)")
+            // Earlier builds stored failures of Codex log reads, which no longer count as failures; the next
+            // poll records current ones.
+            if (1..<3).contains(storedVersion) { try execute("DELETE FROM failures") }
             if storedVersion < schemaVersion { try execute("PRAGMA user_version = \(schemaVersion)") }
             try execute("COMMIT")
         } catch {

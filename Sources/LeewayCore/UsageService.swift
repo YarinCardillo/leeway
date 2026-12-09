@@ -119,7 +119,7 @@ public actor UsageService: UsageProvider {
         var accounts: [AccountStatus] = [], history: [String: [HistoryPoint]] = [:]
         for target in targets {
             let ids = TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts)
-            let cached = try ids.compactMap { try store.latest($0) }
+            let cached = try ids.compactMap { try store.latest($0, activeAt: now) }
             let reading = mergedReading(cached, now: now)
             let snapshot = reading.snapshot
             let local = try snapshot?.sevenDay.resetsAt.map { try mergedHistory(ids, resetsAt: $0) } ?? []
@@ -212,7 +212,9 @@ public actor UsageService: UsageProvider {
     /// hold log readings, oldest first, before the app server's, which may lack the weekly window.
     private static func backfillAnchor(_ snapshots: [Snapshot]) -> Snapshot? {
         guard let weekReset = snapshots.last(where: { $0.sevenDay.pct != nil })?.sevenDay.resetsAt else { return nil }
-        return snapshots.first { $0.sevenDay.resetsAt == weekReset && $0.sevenDay.pct != nil }
+        let week = snapshots.filter { $0.sevenDay.resetsAt == weekReset && $0.sevenDay.pct != nil }
+        // From the third real reading of the week on, `Forecaster.settled` drops estimates, so none are built.
+        return week.count < Forecaster.minimumRealReadings ? week.first : nil
     }
 
     private func waitForRefresh(_ task: Task<Void, Error>) async throws {

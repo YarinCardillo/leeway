@@ -41,7 +41,9 @@ public enum CodexReader {
     private static func parse(_ line: Data, account: String) -> Snapshot? {
         guard let object = jsonObject(line), let timestamp = object["timestamp"] as? String, let at = moment(timestamp),
               let payload = object["payload"] as? [String: Any], payload["type"] as? String == "token_count",
-              let limits = payload["rate_limits"] as? [String: Any] else { return nil }
+              let limits = payload["rate_limits"] as? [String: Any],
+              // Model-specific buckets have their own quota; the account's is `codex`, the default when unnamed.
+              (limits["limit_id"] as? String ?? "codex") == "codex" else { return nil }
         var windows: [Double: UsageWindow] = [:]
         for key in ["primary", "secondary"] {
             guard let raw = limits[key] as? [String: Any], let minutes = quotaNumber(raw["window_minutes"]),
