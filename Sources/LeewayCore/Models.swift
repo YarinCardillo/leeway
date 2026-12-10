@@ -22,22 +22,47 @@ public struct UsageWindow: Codable, Equatable, Sendable {
     }
 }
 
+/// How a reading was taken.
+public enum ReadingSource: String, Codable, Sendable {
+    case probe, codexAppServer = "codex-app-server", codexLog = "codex-log", grokCache = "grok-cache"
+
+    /// The source reported for a reading without one: stored before readings kept their source, when
+    /// Codex was read only from its logs, or merged from readings of different sources. For Codex that is
+    /// the logs, the least complete.
+    static func presumed(for provider: Provider) -> ReadingSource {
+        switch provider {
+        case .claude: .probe
+        case .codex: .codexLog
+        case .grok: .grokCache
+        }
+    }
+
+    /// The one source shared by `sources`, or nil when they differ.
+    static func common(_ sources: [ReadingSource?]) -> ReadingSource? {
+        guard let first = sources.first, sources.allSatisfy({ $0 == first }) else { return nil }
+        return first
+    }
+}
+
 public struct Snapshot: Codable, Equatable, Sendable {
     public let account: String
     public let at: Date
     public let plan: String?
     public let fiveHour: UsageWindow
     public let sevenDay: UsageWindow
+    public let source: ReadingSource?
 
-    public init(account: String, at: Date, plan: String? = nil, fiveHour: UsageWindow = UsageWindow(), sevenDay: UsageWindow = UsageWindow()) {
+    public init(account: String, at: Date, plan: String? = nil, fiveHour: UsageWindow = UsageWindow(), sevenDay: UsageWindow = UsageWindow(),
+                source: ReadingSource? = nil) {
         self.account = account
         self.at = at
         self.plan = plan
         self.fiveHour = fiveHour
         self.sevenDay = sevenDay
+        self.source = source
     }
 
-    enum CodingKeys: String, CodingKey { case account, at, plan, fiveHour, sevenDay }
+    enum CodingKeys: String, CodingKey { case account, at, plan, fiveHour, sevenDay, source }
 
     public func encode(to encoder: any Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
@@ -46,6 +71,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         try fields.encode(plan, forKey: .plan)
         try fields.encode(fiveHour, forKey: .fiveHour)
         try fields.encode(sevenDay, forKey: .sevenDay)
+        try fields.encodeIfPresent(source, forKey: .source)
     }
 }
 

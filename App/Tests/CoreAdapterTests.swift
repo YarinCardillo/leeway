@@ -118,12 +118,19 @@ final class LiveCoreTests: XCTestCase {
         let record: [String: Any] = ["timestamp": ISO8601DateFormatter().string(from: now), "type": "event_msg",
                                    "payload": ["type": "token_count", "rate_limits": limits]]
         try JSONSerialization.data(withJSONObject: record).write(to: sessions.appendingPathComponent("rollout-fixture.jsonl"))
+        // A failing `codex` first on the app's PATH, so the installed CLI never runs and the log reading stands in.
+        let tools = directory.appendingPathComponent(".local/bin")
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        let launched = directory.appendingPathComponent("codex-launched")
+        try "#!/bin/sh\n: > '\(launched.path)'\nexit 1\n".write(to: tools.appendingPathComponent("codex"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tools.appendingPathComponent("codex").path)
         let first = try CoreUsageProvider.live(home: directory, environment: [:])
         let result = try await first.refresh()
         XCTAssertEqual(result.count, 1)
         XCTAssertEqual(result.first?.weeklyUsed, 30)
         XCTAssertEqual(result.first?.fiveHourUsed, 10)
         XCTAssertEqual(result.first?.history.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: launched.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath:
             directory.appendingPathComponent("Library/Application Support/leeway/history.sqlite").path))
         let second = try CoreUsageProvider.live(home: directory, environment: [:])
@@ -199,12 +206,14 @@ extension AverageOnlyForecastTests {
 }
 
 final class ActivityBasedReadingTests: XCTestCase {
-    func testAdapter_CodexReadingsFollowActivity_ClaudeReadingsDoNot() {
+    func testAdapter_GrokReadingsFollowItsCache_PolledCodexAndClaudeReadingsDoNot() {
+        let grok = AccountStatus(id: "grok", label: "Grok Bot", provider: .grok, configDir: "/fixture/grok")
         let codex = AccountStatus(id: "codex", label: "Codex", provider: .codex, configDir: "/fixture/.codex")
         let claude = AccountStatus(id: "claude", label: "Claude", provider: .claude, configDir: "/fixture/.claude")
-        let accounts = CoreSnapshotMapper.map(StatusDocument(generatedAt: Date(), accounts: [codex, claude]))
+        let accounts = CoreSnapshotMapper.map(StatusDocument(generatedAt: Date(), accounts: [grok, codex, claude]))
         XCTAssertTrue(accounts[0].isActivityBased)
         XCTAssertFalse(accounts[1].isActivityBased)
+        XCTAssertFalse(accounts[2].isActivityBased)
     }
 }
 

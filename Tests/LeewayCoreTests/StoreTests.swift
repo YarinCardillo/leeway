@@ -114,8 +114,41 @@ private func storedSchemaVersion(_ path: String) -> Int32 {
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("history.sqlite").path
     _ = try SnapshotStore(path: path)
-    #expect(SnapshotStore.schemaVersion == 2)
+    #expect(SnapshotStore.schemaVersion == 3)
     #expect(storedSchemaVersion(path) == SnapshotStore.schemaVersion)
+}
+
+@Test func store_VersionTwoDatabase_GainsReadingSourcesAndItsReadingsHaveNone() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("history.sqlite").path
+    var legacy: OpaquePointer?
+    #expect(sqlite3_open(path, &legacy) == SQLITE_OK)
+    #expect(sqlite3_exec(legacy, """
+        CREATE TABLE snapshots (account TEXT NOT NULL, at REAL NOT NULL, plan TEXT, five_pct REAL, five_reset REAL, week_pct REAL,
+            week_reset REAL, estimated INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account, at));
+        INSERT INTO snapshots (account, at, week_pct, week_reset) VALUES ('codex-default', \(now.timeIntervalSince1970), 9, \(reset.timeIntervalSince1970));
+        PRAGMA user_version = 2;
+        """, nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(legacy)
+    let store = try SnapshotStore(path: path)
+    #expect(storedSchemaVersion(path) == 3)
+    let old = try #require(try store.latest("codex-default"))
+    #expect(old.sevenDay.pct == 9)
+    #expect(old.source == nil)
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(60), sevenDay: UsageWindow(pct: 10, resetsAt: reset),
+        source: .codexAppServer))
+    #expect(try store.latest("codex-default")?.source == .codexAppServer)
+}
+
+@Test func store_WindowsFromReadingsOfDifferentSources_HaveNoSingleSource() throws {
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-hour),
+        fiveHour: UsageWindow(pct: 5, resetsAt: now.addingTimeInterval(hour)), sevenDay: UsageWindow(pct: 9, resetsAt: reset), source: .codexLog))
+    try store.record(Snapshot(account: "codex-default", at: now, sevenDay: UsageWindow(pct: 10, resetsAt: reset), source: .codexAppServer))
+    let merged = try #require(try store.latest("codex-default"))
+    #expect(merged.fiveHour.pct == 5)
+    #expect(merged.source == nil)
 }
 
 @Test func store_UnversionedLegacyDatabase_IsStampedWithoutLosingRows() throws {
@@ -165,13 +198,13 @@ private func openLegacyStoreFile(_ path: String, version: Int) throws {
     try #require(sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK)
 }
 
-@Test func store_VersionOneDatabase_IsMigratedToTwoKeepingItsRowsAsReal() throws {
+@Test func store_VersionOneDatabase_IsMigratedKeepingItsRowsAsReal() throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let path = directory.appendingPathComponent("history.sqlite").path
     try openLegacyStoreFile(path, version: 1)
     let store = try SnapshotStore(path: path)
-    #expect(storedSchemaVersion(path) == 2)
+    #expect(storedSchemaVersion(path) == SnapshotStore.schemaVersion)
     #expect(try store.windowHistory("old", resetsAt: reset) == [HistoryPoint(at: now.addingTimeInterval(-3600), pct: 20)])
     try store.record(Snapshot(account: "old", at: now, sevenDay: UsageWindow(pct: 25, resetsAt: reset)))
     #expect(try SnapshotStore(path: path).windowHistory("old", resetsAt: reset).map(\.pct) == [20, 25])
@@ -189,4 +222,17 @@ private func openLegacyStoreFile(_ path: String, version: Int) throws {
     #expect(try store.latest("new") == anchor)
     try store.record(anchor, estimated: backfill)
     #expect(try store.windowHistory("new", resetsAt: reset).count == 3)
+}
+
+@Test func store_LatestActiveAtNow_LeavesOutAWindowThatHasSinceExpired() throws {
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-3 * hour),
+        fiveHour: UsageWindow(pct: 40, resetsAt: now.addingTimeInterval(-hour)), source: .codexLog))
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-2 * hour),
+        sevenDay: UsageWindow(pct: 12, resetsAt: reset), source: .codexAppServer))
+    let atReading = try #require(try store.latest("codex-default"))
+    #expect(atReading.at == now.addingTimeInterval(-3 * hour))
+    let atNow = try #require(try store.latest("codex-default", activeAt: now))
+    #expect(atNow.at == now.addingTimeInterval(-2 * hour))
+    #expect(atNow.source == .codexAppServer)
 }

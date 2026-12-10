@@ -5,8 +5,9 @@ import CSQLite
 public final class SnapshotStore: @unchecked Sendable {
     /// The store layout this build reads and writes, kept in SQLite's `user_version`.
     /// 1 is the layout with failure reasons and refresh requests; 2 adds the `estimated` mark on
-    /// backfilled history. Older databases are migrated in place. Raise it with every migration, never lower it.
-    public static let schemaVersion = 2
+    /// backfilled history; 3 adds the `source` of each reading. Older databases are migrated in place.
+    /// Raise it with every migration, never lower it.
+    public static let schemaVersion = 3
 
     private static let incompleteFailureDelay: TimeInterval = 0.001
 
@@ -45,21 +46,19 @@ public final class SnapshotStore: @unchecked Sendable {
 
     /// Saves source windows once; missing previously observed active windows retain a failure.
     /// `estimated` points are saved in the same transaction, marked as estimates; they never count as readings.
-    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = []) throws {
+    /// A complete reading clears the account's failure. `codexIDs` are the ids sharing a Codex account's history,
+    /// checked in the same transaction: a log reading is dropped once one of them holds an app server reading, and
+    /// an app server reading removes the log readings stored after it under them, so the first live reading wins
+    /// over a log read another process commits meanwhile.
+    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = [], codexIDs: Set<String> = []) throws {
         try lock.withLock {
             try execute("BEGIN IMMEDIATE")
             do {
-                try insertReading(snapshot)
-                for point in estimated { try insertEstimated(point, account: snapshot.account, weekReset: snapshot.sevenDay.resetsAt) }
-                let retainedFive = try latestWindow(snapshot.account, weekly: false)
-                let missingActiveFive = snapshot.fiveHour.pct == nil
-                    && (retainedFive?.0.resetsAt ?? .distantPast) > snapshot.at
-                if snapshot.sevenDay.pct != nil, !missingActiveFive {
-                    try clearFailure(snapshot.account)
-                } else {
-                    // Stamped just after the reading: a failure only counts against readings it follows.
-                    try markFailed(snapshot.account, at: snapshot.at.addingTimeInterval(Self.incompleteFailureDelay),
-                        reason: .invalidOutput)
+                if snapshot.source == .codexAppServer { try removeLogReadings(after: snapshot.at, under: codexIDs) }
+                if try snapshot.source != .codexLog || !hasLiveReading(codexIDs) {
+                    try insertReading(snapshot)
+                    for point in estimated { try insertEstimated(point, account: snapshot.account, weekReset: snapshot.sevenDay.resetsAt) }
+                    try updateFailure(after: snapshot)
                 }
                 try execute("COMMIT")
             } catch {
@@ -70,31 +69,31 @@ public final class SnapshotStore: @unchecked Sendable {
     }
 
     /// Reports whether the account has any real reading, so a new account can be backfilled once.
-    public func hasReadings(_ account: String) throws -> Bool {
+    public func hasReadings(_ account: String, from source: ReadingSource? = nil) throws -> Bool {
         try lock.withLock {
-            let statement = try prepare("SELECT 1 FROM snapshots WHERE account = ? AND estimated = 0 LIMIT 1")
+            let statement = try prepare("SELECT 1 FROM snapshots WHERE account = ?1 AND estimated = 0 AND (?2 IS NULL OR source = ?2) LIMIT 1")
             defer { sqlite3_finalize(statement) }
             bind(account, to: statement, at: 1)
+            bind(source?.rawValue, to: statement, at: 2)
             return try row(statement)
         }
     }
 
-    /// Returns each window's latest valid reading, with the oldest contributing timestamp.
-    public func latest(_ account: String) throws -> Snapshot? {
+    /// Returns each window's latest valid reading, with the oldest timestamp and the common source of the
+    /// windows still active at `activeAt`, by default the time of the latest reading.
+    public func latest(_ account: String, activeAt: Date? = nil) throws -> Snapshot? {
         try lock.withLock {
-            let statement = try prepare("SELECT at, plan, five_pct, five_reset, week_pct, week_reset FROM snapshots WHERE account = ? AND estimated = 0 ORDER BY at DESC LIMIT 1")
+            let statement = try prepare("SELECT at, plan, source FROM snapshots WHERE account = ? AND estimated = 0 ORDER BY at DESC LIMIT 1")
             defer { sqlite3_finalize(statement) }
             bind(account, to: statement, at: 1)
             guard try row(statement) else { return nil }
             let five = try latestWindow(account, weekly: false)
             let week = try latestWindow(account, weekly: true)
             let latest = Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
-            let contributing = [five, week].compactMap { reading -> Date? in
-                guard let reading, (reading.0.resetsAt ?? .distantPast) > latest else { return nil }
-                return reading.1
-            }
-            return Snapshot(account: account, at: ([latest] + contributing).min() ?? latest,
-                plan: text(statement, 1), fiveHour: five?.0 ?? UsageWindow(), sevenDay: week?.0 ?? UsageWindow())
+            let active = [five, week].compactMap { $0 }.filter { ($0.0.resetsAt ?? .distantPast) > (activeAt ?? latest) }
+            let sources = active.isEmpty ? [text(statement, 2).flatMap(ReadingSource.init(rawValue:))] : active.map(\.2)
+            return Snapshot(account: account, at: ([latest] + active.map(\.1)).min() ?? latest, plan: text(statement, 1),
+                fiveHour: five?.0 ?? UsageWindow(), sevenDay: week?.0 ?? UsageWindow(), source: ReadingSource.common(sources))
         }
     }
 
@@ -116,9 +115,13 @@ public final class SnapshotStore: @unchecked Sendable {
     }
 
     /// Persists failure state, with its safe reason, without replacing the last successful reading.
+    /// The newest failure wins: an older one, such as an incomplete log reading, never replaces it.
     public func markFailed(_ account: String, at: Date, reason: AccountReadError? = nil) throws {
         try lock.withLock {
-            let statement = try prepare("INSERT OR REPLACE INTO failures(account, at, reason) VALUES (?, ?, ?)")
+            let statement = try prepare("""
+                INSERT INTO failures(account, at, reason) VALUES (?, ?, ?) ON CONFLICT(account)
+                DO UPDATE SET at = excluded.at, reason = excluded.reason WHERE excluded.at >= failures.at
+                """)
             defer { sqlite3_finalize(statement) }
             bind(account, to: statement, at: 1)
             sqlite3_bind_double(statement, 2, at.timeIntervalSince1970)
@@ -205,6 +208,7 @@ public final class SnapshotStore: @unchecked Sendable {
             try execute("CREATE TABLE IF NOT EXISTS failures (account TEXT PRIMARY KEY NOT NULL, at REAL NOT NULL, reason TEXT)")
             try addColumn("reason", definition: "TEXT", to: "failures")
             try addColumn("estimated", definition: "INTEGER NOT NULL DEFAULT 0", to: "snapshots")
+            try addColumn("source", definition: "TEXT", to: "snapshots")
             try execute("CREATE TABLE IF NOT EXISTS refresh_requests (id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1), at REAL NOT NULL)")
             if storedVersion < schemaVersion { try execute("PRAGMA user_version = \(schemaVersion)") }
             try execute("COMMIT")
@@ -239,9 +243,10 @@ public final class SnapshotStore: @unchecked Sendable {
     private func insertReading(_ snapshot: Snapshot) throws {
         // A real reading replaces an estimate at the same timestamp; it never replaces another real reading.
         let statement = try prepare("""
-            INSERT INTO snapshots (account, at, plan, five_pct, five_reset, week_pct, week_reset) VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO snapshots (account, at, plan, five_pct, five_reset, week_pct, week_reset, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account, at) DO UPDATE SET plan = excluded.plan, five_pct = excluded.five_pct,
-                five_reset = excluded.five_reset, week_pct = excluded.week_pct, week_reset = excluded.week_reset, estimated = 0
+                five_reset = excluded.five_reset, week_pct = excluded.week_pct, week_reset = excluded.week_reset,
+                source = excluded.source, estimated = 0
             WHERE snapshots.estimated = 1
             """)
         defer { sqlite3_finalize(statement) }
@@ -252,6 +257,7 @@ public final class SnapshotStore: @unchecked Sendable {
         bind(snapshot.fiveHour.resetsAt?.timeIntervalSince1970, to: statement, at: 5)
         bind(snapshot.sevenDay.pct, to: statement, at: 6)
         bind(snapshot.sevenDay.resetsAt?.timeIntervalSince1970, to: statement, at: 7)
+        bind(snapshot.source?.rawValue, to: statement, at: 8)
         try finish(statement)
     }
 
@@ -265,6 +271,15 @@ public final class SnapshotStore: @unchecked Sendable {
         try finish(statement)
     }
 
+    /// A complete reading clears the account's failure; one missing a window that is still active adds one.
+    private func updateFailure(after snapshot: Snapshot) throws {
+        let retainedFive = try latestWindow(snapshot.account, weekly: false)
+        let missingActiveFive = snapshot.fiveHour.pct == nil && (retainedFive?.0.resetsAt ?? .distantPast) > snapshot.at
+        if snapshot.sevenDay.pct != nil, !missingActiveFive { return try clearFailure(snapshot.account) }
+        // Stamped just after the reading: a failure only counts against readings it follows.
+        try markFailed(snapshot.account, at: snapshot.at.addingTimeInterval(Self.incompleteFailureDelay), reason: .invalidOutput)
+    }
+
     private func clearFailure(_ account: String) throws {
         let statement = try prepare("DELETE FROM failures WHERE account = ?")
         defer { sqlite3_finalize(statement) }
@@ -272,17 +287,39 @@ public final class SnapshotStore: @unchecked Sendable {
         try finish(statement)
     }
 
-    private func latestWindow(_ account: String, weekly: Bool) throws -> (UsageWindow, Date)? {
+    private func removeLogReadings(after date: Date, under ids: Set<String>) throws {
+        for id in ids {
+            let statement = try prepare("DELETE FROM snapshots WHERE account = ? AND source = ? AND at > ?")
+            defer { sqlite3_finalize(statement) }
+            bind(id, to: statement, at: 1)
+            bind(ReadingSource.codexLog.rawValue, to: statement, at: 2)
+            bind(date.timeIntervalSince1970, to: statement, at: 3)
+            try finish(statement)
+        }
+    }
+
+    private func hasLiveReading(_ ids: Set<String>) throws -> Bool {
+        for id in ids {
+            let statement = try prepare("SELECT 1 FROM snapshots WHERE account = ? AND source = ? LIMIT 1")
+            defer { sqlite3_finalize(statement) }
+            bind(id, to: statement, at: 1)
+            bind(ReadingSource.codexAppServer.rawValue, to: statement, at: 2)
+            if try row(statement) { return true }
+        }
+        return false
+    }
+
+    private func latestWindow(_ account: String, weekly: Bool) throws -> (UsageWindow, Date, ReadingSource?)? {
         let query = weekly
-            ? "SELECT at, week_pct, week_reset FROM snapshots WHERE account = ? AND estimated = 0 AND week_pct IS NOT NULL AND week_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
-            : "SELECT at, five_pct, five_reset FROM snapshots WHERE account = ? AND estimated = 0 AND five_pct IS NOT NULL AND five_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
+            ? "SELECT at, week_pct, week_reset, source FROM snapshots WHERE account = ? AND estimated = 0 AND week_pct IS NOT NULL AND week_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
+            : "SELECT at, five_pct, five_reset, source FROM snapshots WHERE account = ? AND estimated = 0 AND five_pct IS NOT NULL AND five_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
         let statement = try prepare(query)
         defer { sqlite3_finalize(statement) }
         bind(account, to: statement, at: 1)
         guard try row(statement) else { return nil }
         let window = UsageWindow(pct: number(statement, 1),
             resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)))
-        return (window, Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)))
+        return (window, Date(timeIntervalSince1970: sqlite3_column_double(statement, 0)), text(statement, 3).flatMap(ReadingSource.init(rawValue:)))
     }
 
     private func execute(_ sql: String) throws {

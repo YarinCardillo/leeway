@@ -7,14 +7,16 @@ struct SourceReadings: Sendable {
     let environment: [String: String]
     let clock: @Sendable () -> Date
 
-    func read(_ targets: [Target]) async -> [(String, [Snapshot], AccountReadError?)] {
+    /// Reads each target. Without `launchesCLI` no CLI runs: Codex gives only its log readings, with no error.
+    func read(_ targets: [Target], launchesCLI: Bool = true) async -> [(String, [Snapshot], AccountReadError?)] {
         let cancellation = ReadingCancellation()
         return await withTaskCancellationHandler {
-            await read(targets, cancellation: cancellation)
+            await read(targets, launchesCLI: launchesCLI, cancellation: cancellation)
         } onCancel: { cancellation.cancel() }
     }
 
-    private func read(_ targets: [Target], cancellation: ReadingCancellation) async -> [(String, [Snapshot], AccountReadError?)] {
+    private func read(_ targets: [Target], launchesCLI: Bool,
+        cancellation: ReadingCancellation) async -> [(String, [Snapshot], AccountReadError?)] {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
                 let readings = targets.map { target -> (String, [Snapshot], AccountReadError?) in
@@ -25,8 +27,8 @@ struct SourceReadings: Sendable {
                             return (target.id, snapshot.map { [$0] } ?? [], snapshot == nil ? .invalidOutput : nil)
                         }
                         if target.provider == .codex {
-                            let history = try CodexReader.history(home: target.configDir, account: target.id)
-                            return (target.id, history, history.isEmpty ? .invalidOutput : nil)
+                            return launchesCLI && CodexLimitsReader.canRead(target)
+                                ? try codexReadings(target, cancellation: cancellation) : (target.id, codexLogs(target), nil)
                         }
                         let snapshot = try ClaudeReader(runner: runner, home: home, environment: environment, clock: clock,
                             isCancelled: { cancellation.isCancelled }).read(target)
@@ -35,6 +37,27 @@ struct SourceReadings: Sendable {
                 }
                 continuation.resume(returning: readings)
             }
+        }
+    }
+
+    /// The app server answers for the account wherever its sessions run. The local logs are read only when it gives
+    /// no reading; the caller decides whether they count.
+    private func codexReadings(_ target: Target, cancellation: ReadingCancellation) throws -> (String, [Snapshot], AccountReadError?) {
+        do {
+            let current = try CodexLimitsReader(runner: runner, environment: environment, clock: clock,
+                isCancelled: { cancellation.isCancelled }).read(target)
+            return (target.id, [current], nil)
+        } catch let error as AccountReadError {
+            return (target.id, codexLogs(target), error)
+        }
+    }
+
+    /// The logs only supplement the app server, so an unreadable rollout never stops a reading.
+    private func codexLogs(_ target: Target) -> [Snapshot] {
+        do { return try CodexReader.history(home: target.configDir, account: target.id) }
+        catch {
+            FileHandle.standardError.write(Data("Codex rollout logs unreadable; skipping them\n".utf8))
+            return []
         }
     }
 }

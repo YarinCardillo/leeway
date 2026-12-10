@@ -25,7 +25,7 @@ client skips an account whose provider it does not know. Status and refresh resp
 ## GET /v1/status
 
 Returns the cached status, including current-window history. This endpoint
-never runs a Claude probe. CLI `leeway status --json` returns this same shape.
+never runs the Claude or Codex CLI. CLI `leeway status --json` returns this same shape.
 `POST /v1/refresh` explicitly refreshes and returns the same shape; the app
 may instead call `UsageService.status(refresh: true)`. Polling defaults to
 15 minutes and supports 5, 10, 15, or 30 minutes.
@@ -48,9 +48,17 @@ window must be retained. Expired windows do not age a fresh source timestamp.
 App `recorded_at` is mapped directly from `as_of`. Events without a valid percentage and reset window are failed
 readings, as are percentages outside 0 to 100. Expired windows have null percentage and reset.
 
+`source` names how the reading shown was taken: `probe` (a minimal Claude request),
+`codex-app-server` (Codex's `account/rateLimits/read` through its CLI, which covers the
+account wherever its sessions run), `codex-log` (the rate-limit records Codex writes on this
+machine, which miss sessions run elsewhere) or `grok-cache`. Codex readings come from the logs
+only for an account the app server has never answered for, under any of its ids. A reading whose windows come from
+readings of different sources, or one stored before readings kept their source, reports
+`codex-log` for Codex.
+
 `error` is a safe per-account reason for the latest refresh in this service:
 `cli_missing`, `timeout`, `not_signed_in`, `invalid_output`, `probe_failed` (the Claude probe
-exited with an error and printed no usage event) or `no_rate_limit_event` (the probe ended
+exited with an error and printed no usage event, or Codex's app server gave no rate limits answer) or `no_rate_limit_event` (the probe ended
 without printing a usage event); successful readings clear it. Cached readings and their timestamps survive a failure. Reasons never
 contain stdout, email addresses or authentication details. SQLite preserves readings,
 stale failure flags and the safe reason of the latest failure across restarts, so a
@@ -136,7 +144,7 @@ refresh).
         "five_hour": {"$ref": "#/$defs/window"},
         "seven_day": {"$ref": "#/$defs/window"},
         "forecast": {"$ref": "#/$defs/forecast"},
-        "source": {"enum": ["probe", "codex-log", "grok-cache", null]},
+        "source": {"enum": ["probe", "codex-app-server", "codex-log", "grok-cache", null]},
         "stale": {"type": "boolean"},
         "error": {"enum": ["cli_missing", "timeout", "not_signed_in", "invalid_output", "probe_failed", "no_rate_limit_event", null]},
         "as_of": {"$ref": "#/$defs/moment"},
@@ -310,7 +318,7 @@ last refresh when the validated interval changes, without one-second polling.
 `refresh` and the app's Refresh now explicitly opt in to a probe.
 
 `leeway version [--json]` prints the build's contract without opening the store:
-`{"schema_version":1,"version":"0.3.0","status_schema":5,"accounts_schema":1,"advice_schema":2,"store_schema":2}`.
+`{"schema_version":1,"version":"0.3.0","status_schema":5,"accounts_schema":1,"advice_schema":2,"store_schema":3}`.
 `store_schema` is the layout of `history.sqlite` this build reads and writes (SQLite
 `user_version`). A build whose `store_schema` is older than the file's refuses `status`,
 `refresh`, `headroom`, `advise` and `serve` before touching it, prints

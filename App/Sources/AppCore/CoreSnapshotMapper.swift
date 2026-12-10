@@ -17,7 +17,8 @@ public enum CoreSnapshotMapper {
             account.targetHigh = status.targetHigh
             account.exhaustsAt = status.forecast.exhaustsAt
             account.isStale = status.stale
-            account.isActivityBased = status.provider != .claude
+            // Grok Bot readings are as fresh as its own cache; Claude and Codex are read at every poll.
+            account.isActivityBased = status.provider == .grok
             account.isRoutable = status.provider.isAgent
             account.error = status.error
             account.folder = status.configDir

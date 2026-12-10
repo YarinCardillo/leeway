@@ -56,16 +56,19 @@ import Testing
     #expect(document.accounts.allSatisfy { $0.aliases.isEmpty })
 }
 
-@Test func codexOldLogsStayFreshAndRefreshIsSerialized() async throws {
+@Test func codexStatus_WithoutRefresh_LaunchesNothingAndAnOldReadingIsStale() async throws {
     let home = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: home) }
     let sessions = home.appendingPathComponent(".codex/sessions")
     try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
     try codexLine(at: now.addingTimeInterval(-8 * hour)).write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-8 * hour),
+        fiveHour: UsageWindow(pct: 2, resetsAt: now.addingTimeInterval(hour)), sevenDay: UsageWindow(pct: 9, resetsAt: reset)))
     let runner = FakeRunner()
-    let service = UsageService(home: home, policy: Policy(), store: try SnapshotStore(path: ":memory:"), runner: runner, environment: [:], clock: { now })
+    let service = UsageService(home: home, policy: Policy(), store: store, runner: runner, environment: [:], clock: { now })
     let document = try await service.status()
-    #expect(document.accounts.first?.stale == false)
+    #expect(document.accounts.first?.stale == true)
     #expect(document.accounts.first?.sevenDay.pct == 9)
     #expect(runner.calls.isEmpty)
 }
@@ -238,7 +241,7 @@ final class DelayedRunner: ProcessRunner, @unchecked Sendable {
     let store = try SnapshotStore(path: ":memory:")
     let service = UsageService(home: home, policy: Policy(), store: store, runner: FakeRunner(), environment: [:], clock: { now })
     for _ in 0..<2 {
-        let document = try await service.status()
+        let document = try await service.status(refresh: true)
         let account = try #require(document.accounts.first)
         #expect(document.history[account.id]?.map(\.pct) == [2, 2, 8, 13])
         #expect(account.forecast.averagePctAtReset == 16.3)

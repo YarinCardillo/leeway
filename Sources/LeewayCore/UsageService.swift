@@ -21,6 +21,7 @@ public actor UsageService: UsageProvider {
     private var refreshTask: Task<Void, Error>?
     private var sourceErrors: [String: AccountReadError] = [:]
     private var refreshingIDs: Set<String> = []
+    private var isRefreshLaunchingCLI = false
     private let home: URL
     private var policy: Policy
     private let policyFile: URL?
@@ -40,13 +41,16 @@ public actor UsageService: UsageProvider {
         self.policyFile = policyFile; self.pollLock = pollLock
     }
 
-    /// Builds cached status. Only explicit refresh may launch a Claude probe, and only in the polling
-    /// process. A refresh in any other process leaves a request in the store for the poller.
+    /// Builds cached status. Only explicit refresh may launch the Claude or Codex CLI, and only in the polling
+    /// process. A refresh in any other process leaves a request in the store for the poller. Without a poller
+    /// elsewhere, status reads the sources that need no CLI.
     public func status(refresh: Bool = false) async throws -> StatusDocument {
         reloadPolicy()
         let targets = try discoveredTargets()
         if refresh { try await refreshOrRequest(targets) }
-        else if refreshTask == nil, !isPollerElsewhere { try await refreshReadings(targets.filter { $0.provider != .claude }) }
+        else if refreshTask == nil, !isPollerElsewhere {
+            try await refreshReadings(targets.filter { try $0.provider != .claude && !isReadLive($0) }, launchesCLI: false)
+        }
         reloadPolicy()
         return try cachedStatus()
     }
@@ -117,7 +121,7 @@ public actor UsageService: UsageProvider {
         var accounts: [AccountStatus] = [], history: [String: [HistoryPoint]] = [:]
         for target in targets {
             let ids = TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts)
-            let cached = try ids.compactMap { try store.latest($0) }
+            let cached = try ids.compactMap { try store.latest($0, activeAt: now) }
             let reading = mergedReading(cached, now: now)
             let snapshot = reading.snapshot
             let local = try snapshot?.sevenDay.resetsAt.map { try mergedHistory(ids, resetsAt: $0) } ?? []
@@ -147,35 +151,77 @@ public actor UsageService: UsageProvider {
         catch { FileHandle.standardError.write(Data("invalid policy update; keeping the last valid policy\n".utf8)) }
     }
 
-    private func refreshReadings(_ targets: [Target]) async throws {
+    /// Reads the targets, one read at a time. Without `launchesCLI` no CLI runs and Codex gives only its logs.
+    private func refreshReadings(_ targets: [Target], launchesCLI: Bool = true) async throws {
         guard !targets.isEmpty else { return }
         if let refreshTask {
-            let covered = refreshingIDs
+            // A read that launched no CLI covers nothing a request still has to add.
+            let covered = launchesCLI && !isRefreshLaunchingCLI ? [] : refreshingIDs
             try await waitForRefresh(refreshTask)
-            try await refreshReadings(targets.filter { !covered.contains($0.id) })
+            try await refreshReadings(targets.filter { !covered.contains($0.id) }, launchesCLI: launchesCLI)
             return
         }
         let reader = SourceReadings(home: home, runner: runner, environment: environment, clock: clock)
-        refreshingIDs = Set(targets.map(\.id))
+        refreshingIDs = Set(targets.map(\.id)); isRefreshLaunchingCLI = launchesCLI
         let task = Task {
             defer { refreshTask = nil; refreshingIDs = [] }
-            let readings = await reader.read(targets)
+            let readings = await reader.read(targets, launchesCLI: launchesCLI)
             try Task.checkCancellation()
-            for (id, snapshots, error) in readings {
-                sourceErrors[id] = error
-                if snapshots.isEmpty { try store.markFailed(id, at: clock(), reason: error) }
-                let backfill = try await backfillPoints(targets.first { $0.id == id }, snapshots: snapshots)
-                for snapshot in snapshots { try store.record(snapshot, estimated: snapshot == snapshots.last ? backfill : []) }
+            for (id, read, readError) in readings {
+                let target = targets.first { $0.id == id }
+                var (snapshots, error, isAsked) = (read, readError, true)
+                if let target, target.provider == .codex { (snapshots, error, isAsked) = try codexReadings(read, error: readError, of: target) }
+                if isAsked { try markOutcome(id, isEmpty: snapshots.isEmpty, error: error) }
+                try await record(snapshots, for: target)
             }
         }
         refreshTask = task
         try await waitForRefresh(task)
     }
 
+    /// Once the app server has answered for a Codex account, under any of its ids, only it does: a local
+    /// session's log record can repeat limits it cached earlier, and the outcome counts only when a request ran.
+    /// An account it never answered for reads its logs as before Leeway asked it: a failed request is no failure
+    /// while a log reading with a window still running stands in. Returns the readings to store, the error and
+    /// whether to record the outcome, which happens when a request ran or log readings were found.
+    private func codexReadings(_ snapshots: [Snapshot], error: AccountReadError?, of target: Target) throws -> ([Snapshot], AccountReadError?, Bool) {
+        let live = snapshots.filter { $0.source == .codexAppServer }
+        if !live.isEmpty { return (live, nil, true) }
+        let now = clock()
+        let standsIn = snapshots.contains { [$0.fiveHour, $0.sevenDay].contains { ($0.resetsAt ?? .distantPast) > now } }
+        if try !standsIn || isReadLive(target) { return ([], error, error != nil) }
+        if let error {
+            FileHandle.standardError.write(Data("Codex app server gave no reading (\(error.rawValue)); reading the local logs\n".utf8))
+        }
+        return (snapshots, nil, true)
+    }
+
+    private func isReadLive(_ target: Target) throws -> Bool {
+        try target.provider == .codex && codexIDs(target).contains { try store.hasReadings($0, from: .codexAppServer) }
+    }
+
+    private func codexIDs(_ target: Target) -> Set<String> {
+        Set(TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts))
+    }
+
+    private func markOutcome(_ id: String, isEmpty: Bool, error: AccountReadError?) throws {
+        sourceErrors[id] = error
+        if isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
+    }
+
+    private func record(_ snapshots: [Snapshot], for target: Target?) async throws {
+        let anchor = Self.backfillAnchor(snapshots)
+        let backfill = try await backfillPoints(target, anchor: anchor)
+        let ids = target.map { $0.provider == .codex ? codexIDs($0) : [] } ?? []
+        for snapshot in snapshots {
+            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], codexIDs: ids)
+        }
+    }
+
     /// Estimates the current week for an account that has never been read, from its own transcripts.
     /// Runs once per account: any earlier real reading under the account or its aliases skips it.
-    private func backfillPoints(_ target: Target?, snapshots: [Snapshot]) async throws -> [HistoryPoint] {
-        guard let target, target.provider != .grok, snapshots.count == 1, let anchor = snapshots.first, let weekReset = anchor.sevenDay.resetsAt,
+    private func backfillPoints(_ target: Target?, anchor: Snapshot?) async throws -> [HistoryPoint] {
+        guard let target, target.provider != .grok, let anchor, let weekReset = anchor.sevenDay.resetsAt,
               anchor.at > weekReset.addingTimeInterval(-Forecaster.week) else { return [] }
         let ids = TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts)
         guard try ids.allSatisfy({ try !store.hasReadings($0) }) else { return [] }
@@ -186,6 +232,15 @@ public actor UsageService: UsageProvider {
                 continuation.resume(returning: Backfill.points(transcripts: folder, window: window, anchor: anchor))
             }
         }
+    }
+
+    /// The first reading of the newest week in a batch anchors the estimate of the time before it. Codex log
+    /// batches hold several readings, oldest first.
+    private static func backfillAnchor(_ snapshots: [Snapshot]) -> Snapshot? {
+        guard let weekReset = snapshots.last(where: { $0.sevenDay.pct != nil })?.sevenDay.resetsAt else { return nil }
+        let week = snapshots.filter { $0.sevenDay.resetsAt == weekReset && $0.sevenDay.pct != nil }
+        // From the third real reading of the week on, `Forecaster.settled` drops estimates, so none are built.
+        return week.count < Forecaster.minimumRealReadings ? week.first : nil
     }
 
     private func waitForRefresh(_ task: Task<Void, Error>) async throws {
@@ -199,16 +254,17 @@ public actor UsageService: UsageProvider {
         let five = visible(snapshot?.fiveHour, now: now), week = visible(snapshot?.sevenDay, now: now)
         let forecast = Forecaster.forecast(history, resetsAt: week.resetsAt, now: now)
         let configuration = policy.accounts.first { $0.id == target.id }
-        let old = target.provider == .claude && snapshot.map { now.timeIntervalSince($0.at) > Double(policy.pollMinutes * 60) } == true
-        let failed = try store.hasFailure(target.id, after: snapshot?.at)
-        let error = try sourceErrors[target.id] ?? store.failureReason(target.id, after: snapshot?.at)
+        let old = target.provider != .grok && snapshot.map { now.timeIntervalSince($0.at) > Double(policy.pollMinutes * 60) } == true
+        let failuresAfter = snapshot?.at
+        let failed = try store.hasFailure(target.id, after: failuresAfter)
+        let error = try sourceErrors[target.id] ?? store.failureReason(target.id, after: failuresAfter)
         let aliases = policy.accounts.filter {
             $0.provider == target.provider && $0.configDir.path != target.configDir.path
                 && $0.configDir.resolvingSymlinksInPath() == target.configDir.resolvingSymlinksInPath()
         }.map { $0.configDir.path }
         return AccountStatus(id: target.id, label: target.label, provider: target.provider, configDir: target.configDir.path,
             registered: target.registered, aliases: aliases, plan: snapshot?.plan, fiveHour: five, sevenDay: week, forecast: forecast,
-            source: snapshot.map { _ in target.provider == .claude ? "probe" : target.provider == .codex ? "codex-log" : "grok-cache" },
+            source: snapshot.map { ($0.source ?? .presumed(for: target.provider)).rawValue },
             stale: snapshot == nil || old || failed || incomplete || error != nil, error: error, asOf: snapshot?.at,
             targetLow: configuration?.targetLow ?? 75, targetHigh: configuration?.targetHigh ?? 100)
     }
@@ -221,13 +277,15 @@ public actor UsageService: UsageProvider {
             return reading.1
         }
         let at = ([newest.at] + contributing).min() ?? newest.at
-        return (Snapshot(account: newest.account, at: at, plan: newest.plan,
-            fiveHour: five?.0 ?? UsageWindow(), sevenDay: week?.0 ?? UsageWindow()), at < newest.at)
+        let windowSources = [five, week].compactMap { $0 }.filter { ($0.0.resetsAt ?? .distantPast) > now }.map(\.2)
+        return (Snapshot(account: newest.account, at: at, plan: newest.plan, fiveHour: five?.0 ?? UsageWindow(),
+            sevenDay: week?.0 ?? UsageWindow(), source: ReadingSource.common(windowSources.isEmpty ? [newest.source] : windowSources)),
+            at < newest.at)
     }
 
-    private func latestWindow(_ readings: [Snapshot], _ key: KeyPath<Snapshot, UsageWindow>) -> (UsageWindow, Date)? {
+    private func latestWindow(_ readings: [Snapshot], _ key: KeyPath<Snapshot, UsageWindow>) -> (UsageWindow, Date, ReadingSource?)? {
         readings.filter { $0[keyPath: key].pct != nil && $0[keyPath: key].resetsAt != nil }
-            .max { $0.at < $1.at }.map { ($0[keyPath: key], $0.at) }
+            .max { $0.at < $1.at }.map { ($0[keyPath: key], $0.at, $0.source) }
     }
 
     private func visible(_ window: UsageWindow?, now: Date) -> UsageWindow {

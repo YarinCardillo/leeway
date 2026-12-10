@@ -99,9 +99,25 @@ leeway advise --repo ~/projects/example --role builder --task-class integration 
 leeway serve
 ```
 
-`refresh` opts into official Claude requests. `status`, `headroom`, and
-`advise` never probe Claude. Codex limit records are read only, from at most
-six recent rollout tails of 512 KiB each. Grok Bot readings come from its
+`refresh` opts into official Claude and Codex requests. `status`, `headroom`, and
+`advise` never launch either CLI; without a polling process they still read the
+Codex logs below. A Codex reading asks `codex app-server`, run with
+the account folder as `CODEX_HOME` and plugins disabled (so a poll never syncs or
+upgrades them), for `account/rateLimits/read`, which covers the
+account wherever its sessions run and spends no quota; a folder with a `.env`
+file is never asked, since Codex loads it after launch and it can switch the
+identity that answers. The request pins `chatgpt_base_url` to OpenAI's own
+address, so no profile or system config sends the saved login elsewhere. Once the app server has answered for an account, under
+any of its ids, only it does: a local session's log record can repeat limits it
+cached earlier. For an account it never answered for, the limit records (of the
+account's `codex` bucket only, not model-specific ones) in at most six recent
+rollout tails of 512 KiB each are its readings, as before Leeway asked the app
+server, when one of their windows is still running (otherwise none is stored);
+a failed request (for example a missing CLI) is then no failure, only a line on
+standard error. The logs are read only
+when the request gives no reading. The request runs without any `CODEX_` or
+`OPENAI_` variable, so a key, token, workload identity or endpoint override meant
+for one profile never reaches another. Grok Bot readings come from its
 cached weekly usage slice only, at most 64 KiB, and fill only the weekly window. `serve` refreshes immediately and
 at the configured interval, and exposes the [v1 JSON API](api.md).
 `--home` and `--policy` may appear before or after the command. An alternate
@@ -112,12 +128,13 @@ SQLite history lives at
 `~/Library/Application Support/leeway/history.sqlite`. Writes are atomic and
 idempotent per source account and timestamp. A source failure retains the
 last successful observation and persists stale state. The next successful
-reading clears it. Missing or expired windows are null. Claude readings
-older than the polling interval are stale; Codex log and Grok Bot cache readings retain their
+reading clears it. Missing or expired windows are null. Claude and Codex readings
+older than the polling interval are stale; Grok Bot cache readings retain their
 source time and are not stale merely because no new request has been made.
 
 The database carries its layout in SQLite's `user_version` (`SnapshotStore.schemaVersion`,
-2 today: 1 added failure reasons and refresh requests, 2 added the `estimated` column on snapshots). Opening migrates an older file in place and stamps it. A file stamped higher than
+3 today: 1 added failure reasons and refresh requests, 2 added the `estimated` column on snapshots,
+3 added the `source` column, how each reading was taken, null for readings stored before it). Opening migrates an older file in place and stamps it. A file stamped higher than
 the build knows is refused with `CoreError.storeNewerThanBinary` before any change, so an
 older helper cannot corrupt data a newer one wrote. Raise the number with every migration.
 

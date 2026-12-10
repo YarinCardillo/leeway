@@ -76,3 +76,39 @@ func store_OlderBuildStartingWhileANewerOneMigrates_NeverLowersTheStoredVersion(
     try writing.record(Snapshot(account: "a", at: now.addingTimeInterval(60), sevenDay: UsageWindow(pct: 2, resetsAt: reset)))
     #expect(try watching.dataVersion() != before)
 }
+
+@Test func store_LogReadingAfterALiveOneUnderAnotherID_IsNotStored() throws {
+    // Another process can store the first live reading between a log read and its write.
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-work", at: now.addingTimeInterval(-hour), sevenDay: UsageWindow(pct: 96, resetsAt: reset),
+        source: .codexAppServer))
+    try store.record(Snapshot(account: "codex-default", at: now, sevenDay: UsageWindow(pct: 20, resetsAt: reset), source: .codexLog),
+        codexIDs: ["codex-default", "codex-work"])
+    #expect(try !store.hasReadings("codex-default"))
+}
+
+@Test func store_FirstLiveReadingCommittedAfterANewerLogOne_RemovesIt() throws {
+    // Another process can store a newer log reading while the poller still holds its first live answer.
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now, sevenDay: UsageWindow(pct: 20, resetsAt: reset), source: .codexLog),
+        codexIDs: ["codex-default", "codex-work"])
+    try store.record(Snapshot(account: "codex-work", at: now.addingTimeInterval(-60), sevenDay: UsageWindow(pct: 96, resetsAt: reset),
+        source: .codexAppServer), codexIDs: ["codex-default", "codex-work"])
+    #expect(try !store.hasReadings("codex-default"))
+}
+
+@Test func store_SuccessfulReadOfAnOlderSample_ClearsTheFailure() throws {
+    // A cache read again after a failed read still carries the time of its sample.
+    let store = try SnapshotStore(path: ":memory:")
+    try store.markFailed("grok", at: now, reason: .invalidOutput)
+    try store.record(Snapshot(account: "grok", at: now.addingTimeInterval(-hour), sevenDay: UsageWindow(pct: 9, resetsAt: reset)))
+    #expect(try !store.hasFailure("grok"))
+}
+
+@Test func store_OlderFailure_DoesNotReplaceANewerOne() throws {
+    let store = try SnapshotStore(path: ":memory:")
+    try store.markFailed("codex-default", at: now, reason: .cliMissing)
+    try store.markFailed("codex-default", at: now.addingTimeInterval(-hour), reason: .invalidOutput)
+    #expect(try store.failureReason("codex-default", after: now.addingTimeInterval(-2 * hour)) == .cliMissing)
+    #expect(try store.hasFailure("codex-default", after: now.addingTimeInterval(-hour / 2)))
+}

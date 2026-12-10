@@ -36,7 +36,7 @@ public struct ClaudeReader: Sendable {
         let windows = info["unifiedWindows"] as? [String: Any] ?? [:]
         let five = window(windows["five_hour"]), week = window(windows["seven_day"])
         guard five.pct != nil || week.pct != nil else { throw AccountReadError.invalidOutput }
-        return Snapshot(account: target.id, at: clock(), plan: plan, fiveHour: five, sevenDay: week)
+        return Snapshot(account: target.id, at: clock(), plan: plan, fiveHour: five, sevenDay: week, source: .probe)
     }
 
     private func checkExit(_ output: ProcessOutput) throws {

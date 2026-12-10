@@ -82,8 +82,12 @@ folder once Grok Bot has cached a weekly usage reading (plans without one add no
 - Claude: a minimal request through the official `claude` CLI (Haiku, no
   tools, no saved session) returns the current rate limits. Each reading
   uses a very small amount of quota.
-- Codex: Leeway reads the rate limit records Codex already writes locally. No
-  request is sent.
+- Codex: Leeway asks the official `codex` CLI for the account's current rate
+  limits, through its app server. The answer covers the account wherever its
+  sessions run, even on another machine, and uses no quota. Until the CLI
+  has answered once (for example when it is not installed), Leeway reads the
+  rate limit records Codex writes locally instead, which miss sessions run
+  elsewhere; after that it relies on the CLI alone.
 - Grok Bot: Leeway reads the weekly usage Grok Bot already caches for its own
   usage view. No request is sent, and its secrets are never opened. Grok Bot and
   Cursor share one included weekly allowance, so the reading covers both. The
@@ -98,7 +102,7 @@ and says why.
 
 Leeway never reads, copies or stores credentials, and has no telemetry. History
 stays in `~/Library/Application Support/leeway/history.sqlite`. The only network
-traffic is what the official Claude CLI sends and the update check.
+traffic is what the official Claude and Codex CLIs send and the update check.
 
 ## Uninstall
 

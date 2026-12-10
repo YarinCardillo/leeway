@@ -64,7 +64,8 @@ public enum GrokBotReader {
         let label = (usage["unifiedPlanName"] as? String) ?? (usage["grokPlanLabel"] as? String)
         let plan = label.flatMap { $0.utf8.count <= maxPlanBytes ? $0 : nil }
         // On-demand spend continues past the included allowance; the included window itself tops out at 100%.
-        return Snapshot(account: account, at: at, plan: plan, sevenDay: UsageWindow(pct: rounded(min(used, 100)), resetsAt: reset))
+        return Snapshot(account: account, at: at, plan: plan, sevenDay: UsageWindow(pct: rounded(min(used, 100)), resetsAt: reset),
+            source: .grokCache)
     }
 
     private static func milliseconds(_ raw: Any?) -> Date? {
