@@ -182,15 +182,18 @@ public actor UsageService: UsageProvider {
     /// Once the app server has answered for a Codex account, under any of its ids, only it does: a local
     /// session's log record can repeat limits it cached earlier, and the outcome counts only when a request ran.
     /// An account it never answered for reads its logs as before Leeway asked it: a failed request is no failure
-    /// while a log reading stands in. Returns the readings to store, the error and whether to record the outcome,
-    /// which happens when a request ran or log readings were found.
+    /// while a log reading with a window still running stands in. Returns the readings to store, the error and
+    /// whether to record the outcome, which happens when a request ran or log readings were found.
     private func codexReadings(_ snapshots: [Snapshot], error: AccountReadError?, of target: Target) throws -> ([Snapshot], AccountReadError?, Bool) {
         let live = snapshots.filter { $0.source == .codexAppServer }
         if !live.isEmpty { return (live, nil, true) }
-        if try snapshots.isEmpty || isReadLive(target) { return ([], error, error != nil) }
-        if let error {
-            FileHandle.standardError.write(Data("Codex app server gave no reading (\(error.rawValue)); reading the local logs\n".utf8))
+        if try isReadLive(target) { return ([], error, error != nil) }
+        guard let error else { return (snapshots, nil, !snapshots.isEmpty) }
+        let now = clock()
+        guard snapshots.contains(where: { [$0.fiveHour, $0.sevenDay].contains { ($0.resetsAt ?? .distantPast) > now } }) else {
+            return ([], error, true)
         }
+        FileHandle.standardError.write(Data("Codex app server gave no reading (\(error.rawValue)); reading the local logs\n".utf8))
         return (snapshots, nil, true)
     }
 

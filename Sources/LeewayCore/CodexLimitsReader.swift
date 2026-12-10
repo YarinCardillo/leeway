@@ -32,9 +32,15 @@ public struct CodexLimitsReader: Sendable {
     }
 
     /// Codex loads the folder's `.env` after launch, which can restore the variables removed below and answer
-    /// for another identity, so a folder with one is never asked.
+    /// for another identity, and sends the saved login to any `chatgpt_base_url` its `config.toml` sets, so a
+    /// folder with either is never asked.
     public static func canRead(_ target: Target) -> Bool {
-        !FileManager.default.fileExists(atPath: target.configDir.appendingPathComponent(".env").path)
+        let folder = target.configDir
+        guard !FileManager.default.fileExists(atPath: folder.appendingPathComponent(".env").path) else { return false }
+        let config = (try? String(contentsOf: folder.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
+        return !config.split(whereSeparator: \.isNewline).contains { line in
+            !line.trimmingCharacters(in: .whitespaces).hasPrefix("#") && line.contains("chatgpt_base_url")
+        }
     }
 
     /// Runs the app server with the account folder as `CODEX_HOME` and without plugins, so a poll never syncs or
