@@ -46,15 +46,18 @@ public final class SnapshotStore: @unchecked Sendable {
 
     /// Saves source windows once; missing previously observed active windows retain a failure.
     /// `estimated` points are saved in the same transaction, marked as estimates; they never count as readings.
-    /// A complete reading clears the account's failure. A reading that `standsIn` for a request, as Codex log
-    /// readings do, neither clears nor adds one: only the request decides whether the account failed.
-    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = [], standsIn: Bool = false) throws {
+    /// A complete reading clears the account's failure. A reading given `unlessReadLiveUnder` ids, as a Codex log
+    /// reading is, is dropped when one of them already holds an app server reading, checked in the same
+    /// transaction, so another process's first live reading always wins.
+    public func record(_ snapshot: Snapshot, estimated: [HistoryPoint] = [], unlessReadLiveUnder ids: Set<String> = []) throws {
         try lock.withLock {
             try execute("BEGIN IMMEDIATE")
             do {
-                try insertReading(snapshot)
-                for point in estimated { try insertEstimated(point, account: snapshot.account, weekReset: snapshot.sevenDay.resetsAt) }
-                if !standsIn { try updateFailure(after: snapshot) }
+                if try !hasLiveReading(ids) {
+                    try insertReading(snapshot)
+                    for point in estimated { try insertEstimated(point, account: snapshot.account, weekReset: snapshot.sevenDay.resetsAt) }
+                    try updateFailure(after: snapshot)
+                }
                 try execute("COMMIT")
             } catch {
                 sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
@@ -280,6 +283,17 @@ public final class SnapshotStore: @unchecked Sendable {
         defer { sqlite3_finalize(statement) }
         bind(account, to: statement, at: 1)
         try finish(statement)
+    }
+
+    private func hasLiveReading(_ ids: Set<String>) throws -> Bool {
+        for id in ids {
+            let statement = try prepare("SELECT 1 FROM snapshots WHERE account = ? AND source = ? LIMIT 1")
+            defer { sqlite3_finalize(statement) }
+            bind(id, to: statement, at: 1)
+            bind(ReadingSource.codexAppServer.rawValue, to: statement, at: 2)
+            if try row(statement) { return true }
+        }
+        return false
     }
 
     private func latestWindow(_ account: String, weekly: Bool) throws -> (UsageWindow, Date, ReadingSource?)? {

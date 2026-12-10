@@ -77,13 +77,14 @@ func store_OlderBuildStartingWhileANewerOneMigrates_NeverLowersTheStoredVersion(
     #expect(try watching.dataVersion() != before)
 }
 
-@Test func store_StandInReading_KeepsTheFailureItStandsInFor() throws {
+@Test func store_LogReadingAfterALiveOneUnderAnotherID_IsNotStored() throws {
+    // Another process can store the first live reading between a log read and its write.
     let store = try SnapshotStore(path: ":memory:")
-    try store.markFailed("codex-default", at: now, reason: .cliMissing)
-    try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-hour), sevenDay: UsageWindow(pct: 9, resetsAt: reset)),
-        standsIn: true)
-    #expect(try store.hasFailure("codex-default", after: now.addingTimeInterval(-hour)))
-    #expect(try store.failureReason("codex-default", after: now.addingTimeInterval(-hour)) == .cliMissing)
+    try store.record(Snapshot(account: "codex-work", at: now.addingTimeInterval(-hour), sevenDay: UsageWindow(pct: 96, resetsAt: reset),
+        source: .codexAppServer))
+    try store.record(Snapshot(account: "codex-default", at: now, sevenDay: UsageWindow(pct: 20, resetsAt: reset), source: .codexLog),
+        unlessReadLiveUnder: ["codex-default", "codex-work"])
+    #expect(try !store.hasReadings("codex-default"))
 }
 
 @Test func store_SuccessfulReadOfAnOlderSample_ClearsTheFailure() throws {

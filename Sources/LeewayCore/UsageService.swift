@@ -167,10 +167,9 @@ public actor UsageService: UsageProvider {
             try Task.checkCancellation()
             for (id, read, readError) in readings {
                 let target = targets.first { $0.id == id }
-                var (snapshots, error) = (read, readError)
-                if let target, target.provider == .codex { (snapshots, error) = try codexReadings(read, error: readError, of: target) }
-                // Codex logs read without a request say nothing about whether a request fails.
-                if launchesCLI || target?.provider != .codex { try markOutcome(id, isEmpty: snapshots.isEmpty, error: error) }
+                var (snapshots, error, isAsked) = (read, readError, true)
+                if let target, target.provider == .codex { (snapshots, error, isAsked) = try codexReadings(read, error: readError, of: target) }
+                if isAsked { try markOutcome(id, isEmpty: snapshots.isEmpty, error: error) }
                 try await record(snapshots, for: target)
             }
         }
@@ -179,18 +178,23 @@ public actor UsageService: UsageProvider {
     }
 
     /// Once the app server has answered for a Codex account, under any of its ids, only it does: a local
-    /// session's log record can repeat limits it cached earlier. The logs serve an account it never answered
-    /// for, as when the CLI is missing, which then is no failure.
-    private func codexReadings(_ snapshots: [Snapshot], error: AccountReadError?, of target: Target) throws -> ([Snapshot], AccountReadError?) {
+    /// session's log record can repeat limits it cached earlier, and the outcome counts only when a request ran.
+    /// An account it never answered for reads its logs as before Leeway asked it; a failed request is no failure
+    /// for it. Returns the readings to store, the error and whether to record the outcome.
+    private func codexReadings(_ snapshots: [Snapshot], error: AccountReadError?, of target: Target) throws -> ([Snapshot], AccountReadError?, Bool) {
         let live = snapshots.filter { $0.source == .codexAppServer }
-        if !live.isEmpty { return (live, error) }
-        let ids = TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts)
-        if try ids.contains(where: { try store.hasReadings($0, from: .codexAppServer) }) { return ([], error) }
-        return (snapshots, error == .cliMissing ? nil : error)
+        if !live.isEmpty { return (live, nil, true) }
+        if try codexIDs(target).contains(where: { try store.hasReadings($0, from: .codexAppServer) }) { return ([], error, error != nil) }
+        if let error {
+            FileHandle.standardError.write(Data("Codex app server gave no reading (\(error.rawValue)); reading the local logs\n".utf8))
+        }
+        return (snapshots, nil, true)
     }
 
-    /// Stored before the readings, so another process never sees log readings shown for a failed Codex request
-    /// without that failure.
+    private func codexIDs(_ target: Target) -> Set<String> {
+        Set(TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts))
+    }
+
     private func markOutcome(_ id: String, isEmpty: Bool, error: AccountReadError?) throws {
         sourceErrors[id] = error
         if isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
@@ -199,9 +203,10 @@ public actor UsageService: UsageProvider {
     private func record(_ snapshots: [Snapshot], for target: Target?) async throws {
         let anchor = Self.backfillAnchor(snapshots)
         let backfill = try await backfillPoints(target, anchor: anchor)
+        let liveIDs = target.map { $0.provider == .codex ? codexIDs($0) : [] } ?? []
         for snapshot in snapshots {
-            // Only the request decides whether a Codex account failed.
-            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], standsIn: snapshot.source == .codexLog)
+            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [],
+                unlessReadLiveUnder: snapshot.source == .codexLog ? liveIDs : [])
         }
     }
 

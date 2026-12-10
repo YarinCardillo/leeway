@@ -48,20 +48,16 @@ private let signedOut = """
     #expect(account.source == "codex-log")
 }
 
-@Test func codexRefresh_NeverReadLiveAndTheRequestFails_ShowsTheLogReadingWithTheReason() async throws {
+@Test func codexRefresh_NeverReadLiveAndSignedOut_ReadsTheLogsAsBefore() async throws {
     let home = try codexHome(logAge: 60, week: 9)
     defer { try? FileManager.default.removeItem(at: home) }
     let store = try SnapshotStore(path: ":memory:")
     let poller = codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: signedOut)))
     let account = try #require(try await poller.status(refresh: true).accounts.first)
     #expect(account.sevenDay.pct == 9)
-    #expect(account.stale)
-    #expect(account.error == .notSignedIn)
+    #expect(!account.stale)
+    #expect(account.error == nil)
     #expect(account.source == "codex-log")
-    // A process that did not poll shows the same reason, from the shared store.
-    let cached = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
-    #expect(cached.stale)
-    #expect(cached.error == .notSignedIn)
 }
 
 @Test func codexRefresh_AppServerRecovers_ClearsTheFailure() async throws {
@@ -94,7 +90,7 @@ private let signedOut = """
     #expect(account.error == nil)
 }
 
-@Test func codexRefresh_FailedRequestWithAPartialLog_AnotherProcessSeesTheRequestFailure() async throws {
+@Test func codexRefresh_PartialLogReadingWithoutTheCLI_IsStale() async throws {
     let home = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: home) }
     let sessions = home.appendingPathComponent(".codex/sessions")
@@ -105,11 +101,11 @@ private let signedOut = """
     let store = try SnapshotStore(path: ":memory:")
     try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-2 * hour),
         fiveHour: UsageWindow(pct: 2, resetsAt: now.addingTimeInterval(hour)), sevenDay: UsageWindow(pct: 8, resetsAt: reset)))
-    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: signedOut)))
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")))
         .status(refresh: true)
     let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
     #expect(account.stale)
-    #expect(account.error == .notSignedIn)
+    #expect(account.error == .invalidOutput)
 }
 
 private func tokenLine(_ at: Date) -> String {
@@ -229,4 +225,18 @@ private func tokenLine(_ at: Date) -> String {
     #expect(runner.calls.isEmpty)
     #expect(account.sevenDay.pct == 9)
     #expect(account.source == "codex-log")
+}
+
+@Test func codexRefresh_ReadLiveThenADotenvAppears_KeepsTheLastRequestFailure() async throws {
+    let home = try codexHome(logAge: 60, week: 9)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = try SnapshotStore(path: ":memory:")
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 40, five: 3))),
+        at: now.addingTimeInterval(-hour)).status(refresh: true)
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 124, stdout: ""))).status(refresh: true)
+    try "OPENAI_IDENTITY_TOKEN_FILE=/dev/null\n".write(to: home.appendingPathComponent(".codex/.env"), atomically: true, encoding: .utf8)
+    _ = try await codexService(home, store: store, runner: FakeRunner()).status(refresh: true)
+    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(account.sevenDay.pct == 40)
+    #expect(account.error == .timeout)
 }

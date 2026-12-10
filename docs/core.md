@@ -101,7 +101,7 @@ leeway serve
 
 `refresh` opts into official Claude and Codex requests. `status`, `headroom`, and
 `advise` never launch either CLI; without a polling process they still read the
-Codex logs below, which never clear a failed Codex request. A Codex reading asks `codex app-server`, run with
+Codex logs below. A Codex reading asks `codex app-server`, run with
 the account folder as `CODEX_HOME` and plugins disabled (so a poll never syncs or
 upgrades them), for `account/rateLimits/read`, which covers the
 account wherever its sessions run and spends no quota; a folder with a `.env`
@@ -110,8 +110,9 @@ identity that answers. Once the app server has answered for an account, under
 any of its ids, only it does: a local session's log record can repeat limits it
 cached earlier. For an account it never answered for, the limit records (of the
 account's `codex` bucket only, not model-specific ones) in at most six recent
-rollout tails of 512 KiB each are its readings, as when the CLI is missing,
-which is then no failure; any other failed request is reported. Grok Bot readings come from its
+rollout tails of 512 KiB each are its readings, as before Leeway asked the app
+server; a failed request (for example a missing CLI) is then no failure, only a
+line on standard error. Grok Bot readings come from its
 cached weekly usage slice only, at most 64 KiB, and fill only the weekly window. `serve` refreshes immediately and
 at the configured interval, and exposes the [v1 JSON API](api.md).
 `--home` and `--policy` may appear before or after the command. An alternate
@@ -122,7 +123,7 @@ SQLite history lives at
 `~/Library/Application Support/leeway/history.sqlite`. Writes are atomic and
 idempotent per source account and timestamp. A source failure retains the
 last successful observation and persists stale state. The next successful
-reading clears it. The Codex log records never clear or add a failure. Missing or expired windows are null. Claude and Codex readings
+reading clears it. Missing or expired windows are null. Claude and Codex readings
 older than the polling interval are stale; Grok Bot cache readings retain their
 source time and are not stale merely because no new request has been made.
 
