@@ -111,8 +111,11 @@ any of its ids, only it does: a local session's log record can repeat limits it
 cached earlier. For an account it never answered for, the limit records (of the
 account's `codex` bucket only, not model-specific ones) in at most six recent
 rollout tails of 512 KiB each are its readings, as before Leeway asked the app
-server; a failed request (for example a missing CLI) is then no failure, only a
-line on standard error. Grok Bot readings come from its
+server; a failed request (for example a missing CLI) is then no failure while a
+log reading stands in, only a line on standard error. The logs are read only
+when the request gives no reading. The request runs without any `CODEX_` or
+`OPENAI_` variable, so a key, token, workload identity or endpoint override meant
+for one profile never reaches another. Grok Bot readings come from its
 cached weekly usage slice only, at most 64 KiB, and fill only the weekly window. `serve` refreshes immediately and
 at the configured interval, and exposes the [v1 JSON API](api.md).
 `--home` and `--policy` may appear before or after the command. An alternate

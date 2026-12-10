@@ -40,16 +40,15 @@ struct SourceReadings: Sendable {
         }
     }
 
-    /// The app server answers for the account wherever its sessions run. The local logs come along for an
-    /// account it has never answered for; the caller decides which readings count.
+    /// The app server answers for the account wherever its sessions run. The local logs are read only when it gives
+    /// no reading; the caller decides whether they count.
     private func codexReadings(_ target: Target, cancellation: ReadingCancellation) throws -> (String, [Snapshot], AccountReadError?) {
-        let logs = codexLogs(target)
         do {
             let current = try CodexLimitsReader(runner: runner, environment: environment, clock: clock,
                 isCancelled: { cancellation.isCancelled }).read(target)
-            return (target.id, logs + [current], nil)
+            return (target.id, [current], nil)
         } catch let error as AccountReadError {
-            return (target.id, logs, error)
+            return (target.id, codexLogs(target), error)
         }
     }
 

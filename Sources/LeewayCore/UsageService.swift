@@ -48,7 +48,9 @@ public actor UsageService: UsageProvider {
         reloadPolicy()
         let targets = try discoveredTargets()
         if refresh { try await refreshOrRequest(targets) }
-        else if refreshTask == nil, !isPollerElsewhere { try await refreshReadings(targets.filter { $0.provider != .claude }, launchesCLI: false) }
+        else if refreshTask == nil, !isPollerElsewhere {
+            try await refreshReadings(targets.filter { try $0.provider != .claude && !isReadLive($0) }, launchesCLI: false)
+        }
         reloadPolicy()
         return try cachedStatus()
     }
@@ -179,16 +181,21 @@ public actor UsageService: UsageProvider {
 
     /// Once the app server has answered for a Codex account, under any of its ids, only it does: a local
     /// session's log record can repeat limits it cached earlier, and the outcome counts only when a request ran.
-    /// An account it never answered for reads its logs as before Leeway asked it; a failed request is no failure
-    /// for it. Returns the readings to store, the error and whether to record the outcome.
+    /// An account it never answered for reads its logs as before Leeway asked it: a failed request is no failure
+    /// while a log reading stands in. Returns the readings to store, the error and whether to record the outcome,
+    /// which happens when a request ran or log readings were found.
     private func codexReadings(_ snapshots: [Snapshot], error: AccountReadError?, of target: Target) throws -> ([Snapshot], AccountReadError?, Bool) {
         let live = snapshots.filter { $0.source == .codexAppServer }
         if !live.isEmpty { return (live, nil, true) }
-        if try codexIDs(target).contains(where: { try store.hasReadings($0, from: .codexAppServer) }) { return ([], error, error != nil) }
+        if try snapshots.isEmpty || isReadLive(target) { return ([], error, error != nil) }
         if let error {
             FileHandle.standardError.write(Data("Codex app server gave no reading (\(error.rawValue)); reading the local logs\n".utf8))
         }
         return (snapshots, nil, true)
+    }
+
+    private func isReadLive(_ target: Target) throws -> Bool {
+        try target.provider == .codex && codexIDs(target).contains { try store.hasReadings($0, from: .codexAppServer) }
     }
 
     private func codexIDs(_ target: Target) -> Set<String> {
@@ -203,10 +210,9 @@ public actor UsageService: UsageProvider {
     private func record(_ snapshots: [Snapshot], for target: Target?) async throws {
         let anchor = Self.backfillAnchor(snapshots)
         let backfill = try await backfillPoints(target, anchor: anchor)
-        let liveIDs = target.map { $0.provider == .codex ? codexIDs($0) : [] } ?? []
+        let ids = target.map { $0.provider == .codex ? codexIDs($0) : [] } ?? []
         for snapshot in snapshots {
-            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [],
-                unlessReadLiveUnder: snapshot.source == .codexLog ? liveIDs : [])
+            try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], codexIDs: ids)
         }
     }
 

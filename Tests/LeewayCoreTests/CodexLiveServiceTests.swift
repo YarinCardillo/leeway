@@ -240,3 +240,15 @@ private func tokenLine(_ at: Date) -> String {
     #expect(account.sevenDay.pct == 40)
     #expect(account.error == .timeout)
 }
+
+@Test func codexRefresh_NeverReadLiveWithNoLogReading_KeepsTheRequestFailure() async throws {
+    let home = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+    let store = try SnapshotStore(path: ":memory:")
+    let polled = try #require(try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: signedOut)))
+        .status(refresh: true).accounts.first)
+    #expect(polled.error == .notSignedIn)
+    let cached = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(cached.error == .notSignedIn)
+}

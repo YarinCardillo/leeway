@@ -13,13 +13,11 @@ public struct CodexLimitsReader: Sendable {
         #"{"method":"account/rateLimits/read","id":1,"params":{"excludeResetCreditDetails":true}}"#,
     ]
     private static let arguments = ["app-server", "--disable", "plugins"]
-    /// Variables that would make Codex use another account than the folder's saved login: keys, an access token,
-    /// and the workload identity settings Codex 0.172 reads before that login.
-    private static let removedEnvironment: Set<String> = [
-        "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_FEDERATION_RULE_ID",
-        "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_IDENTITY_TOKEN_SOURCE", "SPIFFE_ENDPOINT_SOCKET", "OPENAI_SPIFFE_AUDIENCE",
-        "OPENAI_SPIFFE_ID", "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
-    ]
+    /// Codex and OpenAI settings (keys, access tokens, workload identity, endpoint overrides such as where a
+    /// refresh token goes) are meant for one profile, and Leeway asks several: the request answers only from the
+    /// folder's saved login and Codex's defaults. `SPIFFE_ENDPOINT_SOCKET` selects a workload identity too.
+    private static let removedPrefixes = ["CODEX_", "OPENAI_"]
+    private static let removedVariables: Set<String> = ["SPIFFE_ENDPOINT_SOCKET"]
 
     private let runner: any ProcessRunner
     private let environment: [String: String]
@@ -43,7 +41,9 @@ public struct CodexLimitsReader: Sendable {
     /// upgrades the profile's plugins. Process failures expose no output.
     /// - Throws: `AccountReadError` for every path that yields no usable reading, so callers can record the cause.
     public func read(_ target: Target) throws -> Snapshot {
-        var env = environment.filter { !Self.removedEnvironment.contains($0.key) }
+        var env = environment.filter { variable in
+            !Self.removedVariables.contains(variable.key) && !Self.removedPrefixes.contains { variable.key.hasPrefix($0) }
+        }
         env["CODEX_HOME"] = target.configDir.path
         let output = try runner.run(ProcessRequest(executable: executable, arguments: Self.arguments, environment: env,
             workingDirectory: FileManager.default.temporaryDirectory, input: Self.messages.joined(separator: "\n") + "\n",

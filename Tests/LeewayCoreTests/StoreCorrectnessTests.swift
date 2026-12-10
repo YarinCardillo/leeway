@@ -83,7 +83,17 @@ func store_OlderBuildStartingWhileANewerOneMigrates_NeverLowersTheStoredVersion(
     try store.record(Snapshot(account: "codex-work", at: now.addingTimeInterval(-hour), sevenDay: UsageWindow(pct: 96, resetsAt: reset),
         source: .codexAppServer))
     try store.record(Snapshot(account: "codex-default", at: now, sevenDay: UsageWindow(pct: 20, resetsAt: reset), source: .codexLog),
-        unlessReadLiveUnder: ["codex-default", "codex-work"])
+        codexIDs: ["codex-default", "codex-work"])
+    #expect(try !store.hasReadings("codex-default"))
+}
+
+@Test func store_FirstLiveReadingCommittedAfterANewerLogOne_RemovesIt() throws {
+    // Another process can store a newer log reading while the poller still holds its first live answer.
+    let store = try SnapshotStore(path: ":memory:")
+    try store.record(Snapshot(account: "codex-default", at: now, sevenDay: UsageWindow(pct: 20, resetsAt: reset), source: .codexLog),
+        codexIDs: ["codex-default", "codex-work"])
+    try store.record(Snapshot(account: "codex-work", at: now.addingTimeInterval(-60), sevenDay: UsageWindow(pct: 96, resetsAt: reset),
+        source: .codexAppServer), codexIDs: ["codex-default", "codex-work"])
     #expect(try !store.hasReadings("codex-default"))
 }
 
