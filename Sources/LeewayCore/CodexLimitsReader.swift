@@ -12,7 +12,9 @@ public struct CodexLimitsReader: Sendable {
         // Leeway never shows reset credits, and asking for them can hold the answer up to five seconds.
         #"{"method":"account/rateLimits/read","id":1,"params":{"excludeResetCreditDetails":true}}"#,
     ]
-    private static let arguments = ["app-server", "--disable", "plugins"]
+    /// Codex sends the usage request, with the saved login, to `chatgpt_base_url`, which a profile or system config
+    /// can set, so the request pins OpenAI's own address.
+    private static let arguments = ["app-server", "--disable", "plugins", "-c", #"chatgpt_base_url="https://chatgpt.com/backend-api/""#]
     /// Codex and OpenAI settings (keys, access tokens, workload identity, endpoint overrides such as where a
     /// refresh token goes) are meant for one profile, and Leeway asks several: the request answers only from the
     /// folder's saved login and Codex's defaults. `SPIFFE_ENDPOINT_SOCKET` selects a workload identity too.
@@ -32,15 +34,9 @@ public struct CodexLimitsReader: Sendable {
     }
 
     /// Codex loads the folder's `.env` after launch, which can restore the variables removed below and answer
-    /// for another identity, and sends the saved login to any `chatgpt_base_url` its `config.toml` sets, so a
-    /// folder with either is never asked.
+    /// for another identity, so a folder with one is never asked.
     public static func canRead(_ target: Target) -> Bool {
-        let folder = target.configDir
-        guard !FileManager.default.fileExists(atPath: folder.appendingPathComponent(".env").path) else { return false }
-        let config = (try? String(contentsOf: folder.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
-        return !config.split(whereSeparator: \.isNewline).contains { line in
-            !line.trimmingCharacters(in: .whitespaces).hasPrefix("#") && line.contains("chatgpt_base_url")
-        }
+        !FileManager.default.fileExists(atPath: target.configDir.appendingPathComponent(".env").path)
     }
 
     /// Runs the app server with the account folder as `CODEX_HOME` and without plugins, so a poll never syncs or

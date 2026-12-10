@@ -33,7 +33,7 @@ private let signedOut = """
     #expect(!account.stale)
     #expect(account.error == nil)
     #expect(account.source == "codex-app-server")
-    #expect(runner.calls.map(\.arguments) == [["app-server", "--disable", "plugins"]])
+    #expect(runner.calls.map(\.arguments) == [["app-server", "--disable", "plugins", "-c", "chatgpt_base_url=\"https://chatgpt.com/backend-api/\""]])
 }
 
 @Test func codexRefresh_NeverReadLiveWithoutTheCLI_ReadsTheLogsAsBefore() async throws {
@@ -253,19 +253,6 @@ private func tokenLine(_ at: Date) -> String {
     #expect(cached.error == .notSignedIn)
 }
 
-@Test func codexRefresh_ProfileWithItsOwnUsageEndpoint_ReadsTheLogsWithoutLaunchingCodex() async throws {
-    let home = try codexHome(logAge: 60, week: 9)
-    defer { try? FileManager.default.removeItem(at: home) }
-    // Codex would send the saved login to this address; Leeway never asks it to.
-    try "model = \"gpt-5\"\n\n[profiles.work]\nchatgpt_base_url = \"https://example.com/backend-api\"\n"
-        .write(to: home.appendingPathComponent(".codex/config.toml"), atomically: true, encoding: .utf8)
-    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 40, five: 3)))
-    let account = try #require(try await codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner)
-        .status(refresh: true).accounts.first)
-    #expect(runner.calls.isEmpty)
-    #expect(account.source == "codex-log")
-}
-
 @Test func codexRefresh_NeverReadLiveWithOnlyExpiredLogWindows_KeepsTheRequestFailure() async throws {
     let home = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: home) }
@@ -277,7 +264,11 @@ private func tokenLine(_ at: Date) -> String {
         + "\"primary\":{\"used_percent\":5,\"window_minutes\":300,\"resets_at\":\(past)},"
         + "\"secondary\":{\"used_percent\":9,\"window_minutes\":10080,\"resets_at\":\(past)}}}}")
         .write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
-    let account = try #require(try await codexService(home, store: try SnapshotStore(path: ":memory:"),
+    let store = try SnapshotStore(path: ":memory:")
+    let account = try #require(try await codexService(home, store: store,
         runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: signedOut))).status(refresh: true).accounts.first)
     #expect(account.error == .notSignedIn)
+    // A process that did not poll reads the same expired logs, which stand in for nothing.
+    let cached = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
+    #expect(cached.error == .notSignedIn)
 }
