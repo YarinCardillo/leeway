@@ -52,7 +52,7 @@ readings, as are percentages outside 0 to 100. Expired windows have null percent
 `codex-app-server` (Codex's `account/rateLimits/read` through its CLI, which covers the
 account wherever its sessions run), `codex-log` (the rate-limit records Codex writes on this
 machine, which miss sessions run elsewhere) or `grok-cache`. Codex readings come from the logs
-while the request fails and when no Leeway process polls. A reading whose windows come from
+only for an account the app server has never answered for, under any of its ids. A reading whose windows come from
 readings of different sources, or one stored before readings kept their source, reports
 `codex-log` for Codex.
 

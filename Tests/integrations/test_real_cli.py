@@ -354,10 +354,10 @@ def test_codex_refresh_reads_the_account_from_its_app_server(real_cli, tmp_path)
     assert account["stale"] is False
 
 
-def test_codex_refresh_without_its_cli_keeps_the_log_reading_and_says_why(real_cli, tmp_path):
+def test_codex_refresh_without_its_cli_reads_the_logs_as_before(real_cli, tmp_path):
     write_codex_reading(tmp_path, week=60)
     account = refresh_codex(real_cli, tmp_path, "/usr/bin:/bin")
     assert account["seven_day"]["pct"] == 60
-    assert account["error"] == "cli_missing"
-    assert account["stale"] is True
+    assert account["error"] is None
+    assert account["stale"] is False
     assert account["source"] == "codex-log"

@@ -165,8 +165,10 @@ public actor UsageService: UsageProvider {
             defer { refreshTask = nil; refreshingIDs = [] }
             let readings = await reader.read(targets, launchesCLI: launchesCLI)
             try Task.checkCancellation()
-            for (id, snapshots, error) in readings {
+            for (id, read, readError) in readings {
                 let target = targets.first { $0.id == id }
+                var (snapshots, error) = (read, readError)
+                if let target, target.provider == .codex { (snapshots, error) = try codexReadings(read, error: readError, of: target) }
                 // Codex logs read without a request say nothing about whether a request fails.
                 if launchesCLI || target?.provider != .codex { try markOutcome(id, isEmpty: snapshots.isEmpty, error: error) }
                 try await record(snapshots, for: target)
@@ -176,8 +178,19 @@ public actor UsageService: UsageProvider {
         try await waitForRefresh(task)
     }
 
-    /// Stored before the readings, so another process never sees log readings that stand in for a failed
-    /// Codex request without that failure.
+    /// Once the app server has answered for a Codex account, under any of its ids, only it does: a local
+    /// session's log record can repeat limits it cached earlier. The logs serve an account it never answered
+    /// for, as when the CLI is missing, which then is no failure.
+    private func codexReadings(_ snapshots: [Snapshot], error: AccountReadError?, of target: Target) throws -> ([Snapshot], AccountReadError?) {
+        let live = snapshots.filter { $0.source == .codexAppServer }
+        if !live.isEmpty { return (live, error) }
+        let ids = TargetDiscovery.historyIDs(for: target, home: home, accounts: policy.accounts)
+        if try ids.contains(where: { try store.hasReadings($0, from: .codexAppServer) }) { return ([], error) }
+        return (snapshots, error == .cliMissing ? nil : error)
+    }
+
+    /// Stored before the readings, so another process never sees log readings shown for a failed Codex request
+    /// without that failure.
     private func markOutcome(_ id: String, isEmpty: Bool, error: AccountReadError?) throws {
         sourceErrors[id] = error
         if isEmpty || error != nil { try store.markFailed(id, at: clock(), reason: error) }
@@ -187,7 +200,7 @@ public actor UsageService: UsageProvider {
         let anchor = Self.backfillAnchor(snapshots)
         let backfill = try await backfillPoints(target, anchor: anchor)
         for snapshot in snapshots {
-            // Log readings stand in for the request: only the request decides whether the account failed.
+            // Only the request decides whether a Codex account failed.
             try store.record(snapshot, estimated: snapshot == anchor ? backfill : [], standsIn: snapshot.source == .codexLog)
         }
     }
@@ -208,8 +221,8 @@ public actor UsageService: UsageProvider {
         }
     }
 
-    /// The first reading of the newest week in a batch anchors the estimate of the time before it. Codex batches
-    /// hold log readings, oldest first, before the app server's, which may lack the weekly window.
+    /// The first reading of the newest week in a batch anchors the estimate of the time before it. Codex log
+    /// batches hold several readings, oldest first.
     private static func backfillAnchor(_ snapshots: [Snapshot]) -> Snapshot? {
         guard let weekReset = snapshots.last(where: { $0.sevenDay.pct != nil })?.sevenDay.resetsAt else { return nil }
         let week = snapshots.filter { $0.sevenDay.resetsAt == weekReset && $0.sevenDay.pct != nil }
@@ -229,11 +242,7 @@ public actor UsageService: UsageProvider {
         let forecast = Forecaster.forecast(history, resetsAt: week.resetsAt, now: now)
         let configuration = policy.accounts.first { $0.id == target.id }
         let old = target.provider != .grok && snapshot.map { now.timeIntervalSince($0.at) > Double(policy.pollMinutes * 60) } == true
-        // A Codex request that could not run or answer stays reported until one succeeds, however recent the log
-        // readings shown instead. An invalid reading counts only against readings it follows, as for the others.
-        let storedReason = try store.failureReason(target.id)
-        let isRequestFailure = target.provider == .codex && storedReason.map { $0 != .invalidOutput } == true
-        let failuresAfter = isRequestFailure ? nil : snapshot?.at
+        let failuresAfter = snapshot?.at
         let failed = try store.hasFailure(target.id, after: failuresAfter)
         let error = try sourceErrors[target.id] ?? store.failureReason(target.id, after: failuresAfter)
         let aliases = policy.accounts.filter {

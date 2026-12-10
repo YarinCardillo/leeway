@@ -84,9 +84,10 @@ folder once Grok Bot has cached a weekly usage reading (plans without one add no
   uses a very small amount of quota.
 - Codex: Leeway asks the official `codex` CLI for the account's current rate
   limits, through its app server. The answer covers the account wherever its
-  sessions run, even on another machine, and uses no quota. The rate limit
-  records Codex writes locally fill in between readings; without the CLI,
-  Leeway shows them and marks the reading out of date.
+  sessions run, even on another machine, and uses no quota. Until the CLI
+  has answered once (for example when it is not installed), Leeway reads the
+  rate limit records Codex writes locally instead, which miss sessions run
+  elsewhere; after that it relies on the CLI alone.
 - Grok Bot: Leeway reads the weekly usage Grok Bot already caches for its own
   usage view. No request is sent, and its secrets are never opened. Grok Bot and
   Cursor share one included weekly allowance, so the reading covers both. The

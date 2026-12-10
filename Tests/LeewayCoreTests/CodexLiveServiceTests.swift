@@ -12,9 +12,15 @@ private func codexHome(logAge: TimeInterval, week: Double) throws -> URL {
     return home
 }
 
-private func codexService(_ home: URL, store: SnapshotStore, runner: any ProcessRunner) -> UsageService {
-    UsageService(home: home, policy: Policy(), store: store, runner: runner, environment: [:], clock: { now })
+private func codexService(_ home: URL, store: SnapshotStore, runner: any ProcessRunner, at time: Date = now) -> UsageService {
+    UsageService(home: home, policy: Policy(), store: store, runner: runner, environment: [:], clock: { time })
 }
+
+private let signedOut = """
+    {"id":0,"result":{}}
+    {"error":{"code":-32600,"message":"codex account authentication required to read rate limits"},"id":1}
+
+    """
 
 @Test func codexRefresh_SessionsRunElsewhere_ReadsTheAccountFromTheAppServer() async throws {
     let home = try codexHome(logAge: 30 * hour, week: 2)
@@ -30,22 +36,32 @@ private func codexService(_ home: URL, store: SnapshotStore, runner: any Process
     #expect(runner.calls.map(\.arguments) == [["app-server", "--disable", "plugins"]])
 }
 
-@Test func codexRefresh_AppServerUnavailable_KeepsTheLogReadingAndSaysWhy() async throws {
-    let home = try codexHome(logAge: 8 * hour, week: 9)
+@Test func codexRefresh_NeverReadLiveWithoutTheCLI_ReadsTheLogsAsBefore() async throws {
+    let home = try codexHome(logAge: 60, week: 9)
     defer { try? FileManager.default.removeItem(at: home) }
     let store = try SnapshotStore(path: ":memory:")
     let poller = codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")))
     let account = try #require(try await poller.status(refresh: true).accounts.first)
     #expect(account.sevenDay.pct == 9)
-    #expect(account.asOf == now.addingTimeInterval(-8 * hour))
+    #expect(!account.stale)
+    #expect(account.error == nil)
+    #expect(account.source == "codex-log")
+}
+
+@Test func codexRefresh_NeverReadLiveAndTheRequestFails_ShowsTheLogReadingWithTheReason() async throws {
+    let home = try codexHome(logAge: 60, week: 9)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = try SnapshotStore(path: ":memory:")
+    let poller = codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: signedOut)))
+    let account = try #require(try await poller.status(refresh: true).accounts.first)
+    #expect(account.sevenDay.pct == 9)
     #expect(account.stale)
-    #expect(account.error == .cliMissing)
+    #expect(account.error == .notSignedIn)
     #expect(account.source == "codex-log")
     // A process that did not poll shows the same reason, from the shared store.
-    let reader = codexService(home, store: store, runner: FakeRunner())
-    let cached = try #require(try await reader.status().accounts.first)
+    let cached = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
     #expect(cached.stale)
-    #expect(cached.error == .cliMissing)
+    #expect(cached.error == .notSignedIn)
 }
 
 @Test func codexRefresh_AppServerRecovers_ClearsTheFailure() async throws {
@@ -89,11 +105,11 @@ private func codexService(_ home: URL, store: SnapshotStore, runner: any Process
     let store = try SnapshotStore(path: ":memory:")
     try store.record(Snapshot(account: "codex-default", at: now.addingTimeInterval(-2 * hour),
         fiveHour: UsageWindow(pct: 2, resetsAt: now.addingTimeInterval(hour)), sevenDay: UsageWindow(pct: 8, resetsAt: reset)))
-    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")))
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: signedOut)))
         .status(refresh: true)
     let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
     #expect(account.stale)
-    #expect(account.error == .cliMissing)
+    #expect(account.error == .notSignedIn)
 }
 
 private func tokenLine(_ at: Date) -> String {
@@ -101,7 +117,7 @@ private func tokenLine(_ at: Date) -> String {
         + "\"info\":{\"last_token_usage\":{\"input_tokens\":100,\"output_tokens\":50}}}}"
 }
 
-@Test func codexRefresh_NewAccountWithOneLogReading_BackfillsTheWeekBeforeIt() async throws {
+@Test func codexRefresh_NewAccount_BackfillsTheWeekBeforeItsFirstLiveReading() async throws {
     let home = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: home) }
     let sessions = home.appendingPathComponent(".codex/sessions")
@@ -113,24 +129,9 @@ private func tokenLine(_ at: Date) -> String {
     let history = try #require(document.history["codex-default"])
     let estimated = history.filter(\.estimated)
     #expect(!estimated.isEmpty)
-    #expect(estimated.allSatisfy { $0.at < now.addingTimeInterval(-2 * hour) && $0.pct <= 9 })
-    #expect(history.filter { !$0.estimated }.map(\.pct) == [9, 12])
-}
-
-@Test func codexRefresh_NewAccountWhoseAnswerLacksTheWeek_BackfillsFromTheLogReading() async throws {
-    let home = try temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: home) }
-    let sessions = home.appendingPathComponent(".codex/sessions")
-    try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
-    let lines = [-60.0, -40, -20, -5].map { tokenLine(now.addingTimeInterval($0 * hour)) } + [codexLine(at: now.addingTimeInterval(-2 * hour), week: 9)]
-    try lines.joined(separator: "\n").write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
-    let fiveHourOnly = "{\"id\":0,\"result\":{}}\n{\"id\":1,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":3,"
-        + "\"windowDurationMins\":300,\"resetsAt\":\(now.addingTimeInterval(hour).timeIntervalSince1970)},\"secondary\":null}}}\n"
-    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: fiveHourOnly))
-    let document = try await codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner).status(refresh: true)
-    let estimated = try #require(document.history["codex-default"]).filter(\.estimated)
-    #expect(!estimated.isEmpty)
-    #expect(estimated.allSatisfy { $0.at < now.addingTimeInterval(-2 * hour) && $0.pct <= 9 })
+    #expect(estimated.allSatisfy { $0.at < now && $0.pct <= 12 })
+    // Log readings never join an account read live.
+    #expect(history.filter { !$0.estimated }.map(\.pct) == [12])
 }
 
 @Test func codexStatus_NoPoller_ReadsTheLocalLogsWithoutLaunchingCodex() async throws {
@@ -156,31 +157,23 @@ private func tokenLine(_ at: Date) -> String {
     #expect(account.source == "codex-log")
 }
 
-@Test func codexStatus_NoPollerAfterAFailedRequest_KeepsTheFailure() async throws {
-    let home = try codexHome(logAge: 60, week: 95)
-    defer { try? FileManager.default.removeItem(at: home) }
-    let store = try SnapshotStore(path: ":memory:")
-    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")))
-        .status(refresh: true)
-    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
-    #expect(account.error == .cliMissing)
-    #expect(account.stale)
-}
-
-@Test func codexStatus_NewerLogAfterAFailedRequest_StillReportsTheFailure() async throws {
+@Test func codexStatus_ReadLiveOnce_IgnoresLaterLogsAndKeepsAFailure() async throws {
     let home = try codexHome(logAge: 8 * hour, week: 9)
     defer { try? FileManager.default.removeItem(at: home) }
     let store = try SnapshotStore(path: ":memory:")
-    let failedAt = now.addingTimeInterval(-600)
-    _ = try await UsageService(home: home, policy: Policy(), store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 127, stdout: "")),
-        environment: [:], clock: { failedAt }).status(refresh: true)
-    // Codex then works on this Mac and writes a newer, complete record.
-    try codexLine(at: now.addingTimeInterval(-60), week: 30)
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 40, five: 3))),
+        at: now.addingTimeInterval(-hour)).status(refresh: true)
+    // A local session then writes limits it cached earlier, and the next request fails.
+    try codexLine(at: now.addingTimeInterval(-60), week: 20)
         .write(to: home.appendingPathComponent(".codex/sessions/rollout-two.jsonl"), atomically: true, encoding: .utf8)
-    let account = try #require(try await codexService(home, store: store, runner: FakeRunner()).status().accounts.first)
-    #expect(account.sevenDay.pct == 30)
-    #expect(account.error == .cliMissing)
+    _ = try await codexService(home, store: store, runner: FakeRunner(output: ProcessOutput(exitCode: 124, stdout: ""))).status(refresh: true)
+    let document = try await codexService(home, store: store, runner: FakeRunner()).status()
+    let account = try #require(document.accounts.first)
+    #expect(account.sevenDay.pct == 40)
+    #expect(account.source == "codex-app-server")
+    #expect(account.error == .timeout)
     #expect(account.stale)
+    #expect(try #require(document.history["codex-default"]).filter { !$0.estimated }.map(\.pct) == [40])
 }
 
 @Test func codexRefresh_AnswerWithoutFiveHourAfterAnExpiredLogWindow_ReportsTheAppServer() async throws {
@@ -208,7 +201,7 @@ private func tokenLine(_ at: Date) -> String {
         + [-4.0, -3, -2].map { codexLine(at: now.addingTimeInterval($0 * hour), week: 9) }
     try lines.joined(separator: "\n").write(to: sessions.appendingPathComponent("rollout-one.jsonl"), atomically: true, encoding: .utf8)
     let store = try SnapshotStore(path: ":memory:")
-    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 12, five: 3)))
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 127, stdout: ""))
     _ = try await codexService(home, store: store, runner: runner).status(refresh: true)
     #expect(try store.windowHistory("codex-default", resetsAt: reset).allSatisfy { !$0.estimated })
 }
@@ -223,4 +216,17 @@ private func tokenLine(_ at: Date) -> String {
     #expect(account.sevenDay.pct == 30)
     #expect(account.error == nil)
     #expect(!account.stale)
+}
+
+@Test func codexRefresh_FolderWithADotenv_ReadsTheLogsWithoutLaunchingCodex() async throws {
+    let home = try codexHome(logAge: 60, week: 9)
+    defer { try? FileManager.default.removeItem(at: home) }
+    // Codex loads this file after launch, which can switch the identity the request answers for.
+    try "OPENAI_IDENTITY_TOKEN_FILE=/dev/null\n".write(to: home.appendingPathComponent(".codex/.env"), atomically: true, encoding: .utf8)
+    let runner = FakeRunner(output: ProcessOutput(exitCode: 0, stdout: appServerOutput(week: 40, five: 3)))
+    let account = try #require(try await codexService(home, store: try SnapshotStore(path: ":memory:"), runner: runner)
+        .status(refresh: true).accounts.first)
+    #expect(runner.calls.isEmpty)
+    #expect(account.sevenDay.pct == 9)
+    #expect(account.source == "codex-log")
 }

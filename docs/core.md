@@ -104,10 +104,14 @@ leeway serve
 Codex logs below, which never clear a failed Codex request. A Codex reading asks `codex app-server`, run with
 the account folder as `CODEX_HOME` and plugins disabled (so a poll never syncs or
 upgrades them), for `account/rateLimits/read`, which covers the
-account wherever its sessions run and spends no quota. The limit records (of the
-account's `codex` bucket only, not model-specific ones) in at most
-six recent rollout tails of 512 KiB each are read too: they fill in between requests
-and stand in when the request fails, which is still reported. Grok Bot readings come from its
+account wherever its sessions run and spends no quota; a folder with a `.env`
+file is never asked, since Codex loads it after launch and it can switch the
+identity that answers. Once the app server has answered for an account, under
+any of its ids, only it does: a local session's log record can repeat limits it
+cached earlier. For an account it never answered for, the limit records (of the
+account's `codex` bucket only, not model-specific ones) in at most six recent
+rollout tails of 512 KiB each are its readings, as when the CLI is missing,
+which is then no failure; any other failed request is reported. Grok Bot readings come from its
 cached weekly usage slice only, at most 64 KiB, and fill only the weekly window. `serve` refreshes immediately and
 at the configured interval, and exposes the [v1 JSON API](api.md).
 `--home` and `--policy` may appear before or after the command. An alternate
@@ -118,11 +122,7 @@ SQLite history lives at
 `~/Library/Application Support/leeway/history.sqlite`. Writes are atomic and
 idempotent per source account and timestamp. A source failure retains the
 last successful observation and persists stale state. The next successful
-reading clears it. The Codex log records never clear or add a failure: a Codex
-request that could not run or answer (CLI missing, not signed in, timeout, probe
-failure) stays reported, however recent those records are, until a request
-succeeds. For the same window a log record never lowers what the app server
-reported, since it can repeat limits its session cached earlier. Missing or expired windows are null. Claude and Codex readings
+reading clears it. The Codex log records never clear or add a failure. Missing or expired windows are null. Claude and Codex readings
 older than the polling interval are stale; Grok Bot cache readings retain their
 source time and are not stale merely because no new request has been made.
 

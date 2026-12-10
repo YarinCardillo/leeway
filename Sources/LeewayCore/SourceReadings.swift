@@ -27,7 +27,8 @@ struct SourceReadings: Sendable {
                             return (target.id, snapshot.map { [$0] } ?? [], snapshot == nil ? .invalidOutput : nil)
                         }
                         if target.provider == .codex {
-                            return launchesCLI ? try codexReadings(target, cancellation: cancellation) : (target.id, codexLogs(target), nil)
+                            return launchesCLI && CodexLimitsReader.canRead(target)
+                                ? try codexReadings(target, cancellation: cancellation) : (target.id, codexLogs(target), nil)
                         }
                         let snapshot = try ClaudeReader(runner: runner, home: home, environment: environment, clock: clock,
                             isCancelled: { cancellation.isCancelled }).read(target)
@@ -39,9 +40,8 @@ struct SourceReadings: Sendable {
         }
     }
 
-    /// The app server answers for the account wherever its sessions run. The local logs add readings between
-    /// polls and stand in when the app server cannot answer; its failure is still reported, so an old log
-    /// reading never passes for a current one.
+    /// The app server answers for the account wherever its sessions run. The local logs come along for an
+    /// account it has never answered for; the caller decides which readings count.
     private func codexReadings(_ target: Target, cancellation: ReadingCancellation) throws -> (String, [Snapshot], AccountReadError?) {
         let logs = codexLogs(target)
         do {

@@ -33,6 +33,12 @@ public struct CodexLimitsReader: Sendable {
         self.clock = clock; self.isCancelled = isCancelled
     }
 
+    /// Codex loads the folder's `.env` after launch, which can restore the variables removed below and answer
+    /// for another identity, so a folder with one is never asked.
+    public static func canRead(_ target: Target) -> Bool {
+        !FileManager.default.fileExists(atPath: target.configDir.appendingPathComponent(".env").path)
+    }
+
     /// Runs the app server with the account folder as `CODEX_HOME` and without plugins, so a poll never syncs or
     /// upgrades the profile's plugins. Process failures expose no output.
     /// - Throws: `AccountReadError` for every path that yields no usable reading, so callers can record the cause.

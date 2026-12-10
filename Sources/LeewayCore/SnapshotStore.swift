@@ -64,11 +64,12 @@ public final class SnapshotStore: @unchecked Sendable {
     }
 
     /// Reports whether the account has any real reading, so a new account can be backfilled once.
-    public func hasReadings(_ account: String) throws -> Bool {
+    public func hasReadings(_ account: String, from source: ReadingSource? = nil) throws -> Bool {
         try lock.withLock {
-            let statement = try prepare("SELECT 1 FROM snapshots WHERE account = ? AND estimated = 0 LIMIT 1")
+            let statement = try prepare("SELECT 1 FROM snapshots WHERE account = ?1 AND estimated = 0 AND (?2 IS NULL OR source = ?2) LIMIT 1")
             defer { sqlite3_finalize(statement) }
             bind(account, to: statement, at: 1)
+            bind(source?.rawValue, to: statement, at: 2)
             return try row(statement)
         }
     }
@@ -282,21 +283,12 @@ public final class SnapshotStore: @unchecked Sendable {
     }
 
     private func latestWindow(_ account: String, weekly: Bool) throws -> (UsageWindow, Date, ReadingSource?)? {
-        guard let latest = try latestWindow(account, weekly: weekly, from: nil) else { return nil }
-        // A Codex log record can repeat limits its session cached earlier, so for the same window it never
-        // lowers what the app server reported.
-        guard latest.2 == .codexLog, let live = try latestWindow(account, weekly: weekly, from: .codexAppServer),
-              live.0.resetsAt == latest.0.resetsAt, (live.0.pct ?? 0) > (latest.0.pct ?? 0) else { return latest }
-        return live
-    }
-
-    private func latestWindow(_ account: String, weekly: Bool, from source: ReadingSource?) throws -> (UsageWindow, Date, ReadingSource?)? {
-        let columns = weekly ? ("week_pct", "week_reset") : ("five_pct", "five_reset")
-        let statement = try prepare("SELECT at, \(columns.0), \(columns.1), source FROM snapshots WHERE account = ? AND estimated = 0 "
-            + "AND \(columns.0) IS NOT NULL AND \(columns.1) IS NOT NULL AND (?2 IS NULL OR source = ?2) ORDER BY at DESC LIMIT 1")
+        let query = weekly
+            ? "SELECT at, week_pct, week_reset, source FROM snapshots WHERE account = ? AND estimated = 0 AND week_pct IS NOT NULL AND week_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
+            : "SELECT at, five_pct, five_reset, source FROM snapshots WHERE account = ? AND estimated = 0 AND five_pct IS NOT NULL AND five_reset IS NOT NULL ORDER BY at DESC LIMIT 1"
+        let statement = try prepare(query)
         defer { sqlite3_finalize(statement) }
         bind(account, to: statement, at: 1)
-        bind(source?.rawValue, to: statement, at: 2)
         guard try row(statement) else { return nil }
         let window = UsageWindow(pct: number(statement, 1),
             resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)))
